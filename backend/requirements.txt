@@ -1,0 +1,4 @@
+fastapi==0.139.0
+mage-space==0.2.0
+python-dotenv==1.0.1
+uvicorn==0.34.0

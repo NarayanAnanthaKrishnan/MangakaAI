@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+.vercel/
+node_modules/
+.next/
+.pnpm-store/
+*.tsbuildinfo
+next-env.d.ts
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.sqlite3
+playwright-report/
+test-results/
