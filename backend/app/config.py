@@ -1,4 +1,4 @@
-﻿import os
+import os
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -14,10 +14,12 @@ def flag(name, default):
     return value == "true"
 
 
-MOCK = flag("MAGE_MOCK_MODE", "true")
+MOCK = flag("MANGAKA_TEST_MODE", "false")
 DATABASE_URL = os.getenv("DATABASE_URL") or f"sqlite:///{ROOT / 'mangaka.sqlite3'}"
 if DATABASE_URL.startswith(("postgres://", "postgresql://")):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg://", 1).replace("postgresql://", "postgresql+psycopg://", 1)
+if MOCK and (os.getenv("VERCEL") or not DATABASE_URL.startswith("sqlite")):
+    raise RuntimeError("Test fixtures require an isolated SQLite database")
 SECRET = os.getenv("SESSION_SECRET") or ("local-mock-session-only" if MOCK and not os.getenv("VERCEL") else "")
 if not SECRET:
     raise RuntimeError("Configure SESSION_SECRET")

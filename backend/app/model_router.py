@@ -35,6 +35,16 @@ def route(kind, mode, architecture, model_id, params, prompt, image=None, video=
         raise HTTPException(422, "Select a manga page.")
     schema = model["schema"]
     if schema:
+        # Required non-media inputs can inherit documented provider defaults.
+        media_fields = {model.get(k) for k in ("reference_field","additional_reference_field","first_frame_field","video_field")}
+        for field in schema.get("required", []):
+            if field in config or field in media_fields or field in {"prompt","model_id"}:
+                continue
+            prop = schema.get("properties", {}).get(field, {})
+            if "default" in prop:
+                config[field] = prop["default"]
+            elif field in model.get("provider_defaults", {}):
+                config[field] = model["provider_defaults"][field]
         errors = list(Draft202012Validator(schema).iter_errors(config))
         if errors:
             raise HTTPException(422, "The selected model does not support these inputs.")

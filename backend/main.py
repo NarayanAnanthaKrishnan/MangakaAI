@@ -1,15 +1,16 @@
 import hashlib
+import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from tempfile import SpooledTemporaryFile
 from typing import Literal
-from urllib.parse import urlparse
+from urllib.parse import urlparse, quote
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from itsdangerous import URLSafeSerializer, BadSignature
 from mage_space import Mage, MageAPIError, MageError
 from PIL import Image
@@ -27,10 +28,18 @@ TERMINAL = {"completed", "failed", "cancelled"}
 MAX_UPLOAD = 100 * 1024 * 1024
 signer = URLSafeSerializer(SECRET, salt="mangaka-session")
 
+logger = logging.getLogger("uvicorn.error")
+
 
 @asynccontextmanager
 async def lifespan(_app):
     initialize_local()
+    if not MOCK:
+        for kind in ("manga", "anime"):
+            missing = unavailable_limits(kind)
+            if missing:
+                logger.warning("%s generation is disabled. Configure positive values for %s.",
+                               kind.capitalize(), ", ".join(missing))
     yield
 
 
@@ -143,14 +152,21 @@ def check_asset(asset):
     return asset.url
 
 
+@app.get("/health", include_in_schema=False)
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "generation_mode": "mock" if MOCK else "live"}
+    return {"status": "ok"}
 
 
 @app.get("/api/models")
 def models():
-    return {"models": catalog.get(), "auto": AUTO, "mock": MOCK}
+    return {"models": [
+        {**{k:m[k] for k in ("architecture","model_id","name","description","type","supports_image_edit",
+                               "supports_image_to_video","supports_video_edit","max_references","default_gems")},
+         "durations":m["options"].get("duration", []), "resolutions":m["options"].get("resolution", []),
+         "aspect_ratios":m["options"].get("aspect_ratio", []),
+         "defaults":{k:v for k,v in m["defaults"].items() if k in {"duration","resolution","aspect_ratio"}}}
+        for m in catalog.get()], "auto": AUTO}
 
 
 class ProjectInput(BaseModel):
@@ -240,20 +256,46 @@ def mock_media(asset_id: str, request: Request):
         return Response(asset.bytes, media_type=asset.content_type)
 
 
+def asset_metadata(asset):
+    return {"asset_id": asset.id, "url": asset.url, "content_type": asset.content_type,
+            "size": asset.size, "expires_at": asset.expires_at}
+
+
+@app.post("/api/uploads/{asset_id}/complete")
+def complete_upload(asset_id: str, request: Request):
+    with Session() as db:
+        asset = owned_asset(db, request.state.owner, asset_id)
+        check_asset(asset)
+        return asset_metadata(asset)
+
+
+@app.get("/api/assets/{asset_id}")
+def asset_details(asset_id: str, request: Request):
+    return complete_upload(asset_id, request)
+
+
 class UploadedManga(BaseModel):
     project_id: str
     asset_id: str
+    idempotency_key: str = Field(default_factory=uid, min_length=8, max_length=64)
 
 
 @app.post("/api/generations/upload-manga", status_code=201)
 def upload_manga(data: UploadedManga, request: Request):
     with Session.begin() as db:
         owned_project(db, request.state.owner, data.project_id)
+        key = hashlib.sha256(f"{request.state.owner}:{data.idempotency_key}".encode()).hexdigest()
+        db.execute(update(AdmissionLock).where(AdmissionLock.id == 1).values(counter=AdmissionLock.counter+1))
+        existing = db.scalar(select(Generation).where(Generation.idempotency_key == key))
+        if existing:
+            if existing.origin != "uploaded" or existing.project_id != data.project_id or existing.reference_asset_id != data.asset_id:
+                raise HTTPException(409, "This submission key was already used.")
+            return public_job(existing)
         asset = owned_asset(db, request.state.owner, data.asset_id)
         url = check_asset(asset)
         job = Generation(project_id=data.project_id, type="manga", origin="uploaded",
                          action="create", selection_mode="auto", reference_asset_id=asset.id,
-                         status="completed", output_url=url, expires_at=asset.expires_at, idempotency_key=uid())
+                         status="completed", output_url=url, expires_at=asset.expires_at, idempotency_key=key)
         db.add(job)
         db.flush()
         return public_job(job)
@@ -283,25 +325,41 @@ def completed(job, project_id, kind):
     return job
 
 
+def quota_start():
+    if os.getenv("DEMO_LIMIT_WINDOW", "daily") == "review":
+        return os.getenv("DEMO_REVIEW_START", "1970-01-01")
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def unavailable_limits(kind):
+    label = "IMAGE" if kind == "manga" else "VIDEO"
+    keys = (f"SESSION_DAILY_{label}_LIMIT", f"GLOBAL_DAILY_{label}_LIMIT",
+            "GLOBAL_DAILY_GEM_THRESHOLD")
+    return [key for key in keys if LIMITS[key] <= 0]
+
+
 def reserve(db, owner, kind):
     if MOCK:
         return
-    if not all(value > 0 for value in LIMITS.values()):
-        raise HTTPException(503, "Live creation is currently paused.")
-    today = datetime.now(timezone.utc).date().isoformat()
+    if unavailable_limits(kind):
+        raise HTTPException(503, detail={
+            "code": "creation_limits_unconfigured",
+            "message": f"{kind.capitalize()} creation is currently unavailable. The demo's spending limits have not been configured.",
+        })
+    today = quota_start()
     base = select(Generation).where(Generation.origin == "generated", Generation.created_at >= today)
     # Unknown submissions conservatively block new spending until recovered.
     if db.scalar(select(func.count()).select_from(select(Generation).where(Generation.origin == "generated", Generation.mage_request_id.is_(None), Generation.status == "queued").subquery())):
-        raise HTTPException(429, "A previous submission is being recovered. Try again shortly.")
+        raise HTTPException(409, "A previous submission is being recovered. Try again shortly.")
     label = "IMAGE" if kind == "manga" else "VIDEO"
     scoped = base.where(Generation.type == kind)
     personal = scoped.join(Project).where(Project.owner == owner)
     for query, limit in ((scoped, LIMITS[f"GLOBAL_DAILY_{label}_LIMIT"]), (personal, LIMITS[f"SESSION_DAILY_{label}_LIMIT"])):
         if db.scalar(select(func.count()).select_from(query.subquery())) >= limit:
-            raise HTTPException(429, "The creation limit has been reached for today.")
+            raise HTTPException(429, "The creation allowance has been reached for this period.")
     spend = db.scalar(select(func.coalesce(func.sum(Generation.gems_charged), 0)).where(Generation.created_at >= today))
     if spend >= LIMITS["GLOBAL_DAILY_GEM_THRESHOLD"]:
-        raise HTTPException(429, "Today's creation budget has been reached.")
+        raise HTTPException(429, "The creation budget has been reached for this period.")
 
 
 def prepare(db, data, kind, owner):
@@ -458,6 +516,36 @@ def anime(data: GenerationInput, request: Request):
     return create_generation(data, request, "anime")
 
 
+@app.get("/api/generations/active")
+def active_generations(request: Request):
+    with Session() as db:
+        jobs = db.scalars(select(Generation).join(Project).where(
+            Project.owner == request.state.owner, Generation.status.in_(["queued", "in_progress"])))
+        return {"generations": [public_job(j) for j in jobs]}
+
+
+@app.post("/api/generations/{job_id}/cancel")
+def cancel(job_id: str, request: Request):
+    with Session() as db:
+        job = owned_job(db, request.state.owner, job_id)
+        if job.status in TERMINAL:
+            return public_job(job)
+        if not job.mage_request_id:
+            raise HTTPException(409, "The submission is still being confirmed. Try again shortly.")
+        if MOCK:
+            result = {"status":"cancelled","request_id":job.mage_request_id}
+        else:
+            try:
+                with Mage(timeout=15, max_retries=1) as mage:
+                    result = mage.requests.cancel(job.mage_request_id)
+            except MageError:
+                raise HTTPException(503, "Could not stop the creation. Check its status again.")
+        db.refresh(job, with_for_update=True)
+        apply_status(job, result)
+        db.commit()
+        return public_job(job)
+
+
 @app.get("/api/generations/{job_id}")
 def generation(job_id: str, request: Request):
     with Session() as db:
@@ -495,7 +583,7 @@ def mock_result(kind: Literal["manga", "anime"]):
 
 
 @app.get("/api/generations/{job_id}/download")
-def download(job_id: str, request: Request):
+def download(job_id: str, request: Request, direct: bool = False):
     with Session() as db:
         job = owned_job(db, request.state.owner, job_id)
         completed(job, job.project_id, job.type)
@@ -507,6 +595,8 @@ def download(job_id: str, request: Request):
                                 headers={"Content-Disposition": f'attachment; filename="manga-{job.id}.{extension}"'})
             extension = "png" if job.type == "manga" else "mp4"
             return FileResponse(MEDIA / f"mock.{extension}", filename=f"{job.type}-{job.id}.{extension}")
+        if direct:
+            return {"url": media_url(job.output_url), "filename": f"{job.type}-{job.id}"}
         client = httpx.Client(timeout=30, follow_redirects=False)
         try:
             upstream = client.send(client.build_request("GET", media_url(job.output_url)), stream=True)
@@ -515,9 +605,46 @@ def download(job_id: str, request: Request):
             extension = {"image/jpeg":"jpg", "image/png":"png", "video/mp4":"mp4"}.get(content_type)
             if not extension:
                 raise HTTPException(502, "This media format is unavailable.")
+            if "attachment" in upstream.headers.get("content-disposition", "").lower():
+                upstream.close()
+                client.close()
+                return RedirectResponse(media_url(job.output_url), status_code=302)
         except (httpx.HTTPError, HTTPException):
             client.close()
             raise HTTPException(502, "Download unavailable. Try again.")
+        storage_url = os.getenv("SUPABASE_URL", "").rstrip("/")
+        storage_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+        bucket = os.getenv("SUPABASE_DOWNLOAD_BUCKET", "mangaka-downloads")
+        if storage_url and storage_key:
+            object_path = quote(f"{request.state.owner}/{job.id}.{extension}", safe="/")
+            storage = storage_url + "/storage/v1"
+            headers = {"Authorization":f"Bearer {storage_key}", "apikey":storage_key}
+            sign_url = f"{storage}/object/sign/{quote(bucket)}/{object_path}"
+            try:
+                with httpx.Client(timeout=60) as storage_client:
+                    signed = storage_client.post(sign_url, headers=headers, json={"expiresIn":300})
+                    if signed.status_code in {400,404}:
+                        size = upstream.headers.get("content-length")
+                        if not size or int(size) > MAX_UPLOAD:
+                            raise HTTPException(502, "Media size could not be verified.")
+                        uploaded = storage_client.post(f"{storage}/object/{quote(bucket)}/{object_path}",
+                            headers={**headers,"Content-Type":content_type,"Content-Length":size,"x-upsert":"true"},
+                            content=upstream.iter_raw())
+                        uploaded.raise_for_status()
+                        signed = storage_client.post(sign_url, headers=headers, json={"expiresIn":300})
+                    signed.raise_for_status()
+                    signed_path = signed.json()["signedURL"]
+                    target = storage + signed_path if signed_path.startswith("/object/") else storage_url + signed_path
+                    return RedirectResponse(target + ("&" if "?" in target else "?") + "download=" + quote(f"{job.type}-{job.id}.{extension}"), status_code=302)
+            except (httpx.HTTPError, KeyError, ValueError):
+                raise HTTPException(502, "Download storage is temporarily unavailable.")
+            finally:
+                upstream.close()
+                client.close()
+        if os.getenv("VERCEL"):
+            upstream.close()
+            client.close()
+            raise HTTPException(503, "Direct download is unavailable. Please try again later.")
         def stream():
             try:
                 yield from upstream.iter_bytes()

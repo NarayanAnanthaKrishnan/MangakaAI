@@ -67,7 +67,7 @@ def normalize(payload):
                 "first_frame_field": first, "video_field": video_field,
                 "supports_image_edit": arch["type"] == "image" and bool(reference),
                 "supports_image_to_video": arch["type"] == "video" and bool(reference or first),
-                "supports_video_edit": bool(video_field), "schema": schema,
+                "supports_video_edit": bool(video_field), "schema": schema, "provider_defaults": base,
                 "has_model_id": "model_id" in props or "model_id" in options or "model_id" in base,
             })
     return models
