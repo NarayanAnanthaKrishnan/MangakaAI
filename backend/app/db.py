@@ -1,0 +1,98 @@
+﻿from datetime import datetime, timezone
+from uuid import uuid4
+
+from sqlalchemy import JSON, ForeignKey, LargeBinary, String, Text, Float, Integer, create_engine, event
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from sqlalchemy.pool import NullPool
+
+from .config import DATABASE_URL
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def uid():
+    return str(uuid4())
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Project(Base):
+    __tablename__ = "projects"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    owner: Mapped[str] = mapped_column(String(36), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+
+
+class Asset(Base):
+    __tablename__ = "assets"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    owner: Mapped[str] = mapped_column(String(36), index=True)
+    content_type: Mapped[str] = mapped_column(String(40))
+    size: Mapped[int] = mapped_column(Integer)
+    url: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[str | None] = mapped_column(String(40))
+    bytes: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+
+
+class Generation(Base):
+    __tablename__ = "generations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    parent_id: Mapped[str | None] = mapped_column(ForeignKey("generations.id"))
+    source_manga_id: Mapped[str | None] = mapped_column(ForeignKey("generations.id"))
+    reference_asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id"))
+    type: Mapped[str] = mapped_column(String(10))
+    origin: Mapped[str] = mapped_column(String(10), default="generated")
+    action: Mapped[str] = mapped_column(String(20))
+    selection_mode: Mapped[str] = mapped_column(String(10))
+    user_prompt: Mapped[str] = mapped_column(Text, default="")
+    model_prompt: Mapped[str] = mapped_column(Text, default="")
+    architecture: Mapped[str | None] = mapped_column(String(100))
+    model_id: Mapped[str | None] = mapped_column(String(100))
+    model_params_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    submitted_config: Mapped[dict] = mapped_column(JSON, default=dict)
+    request_payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    idempotency_key: Mapped[str] = mapped_column(String(100), unique=True)
+    mage_request_id: Mapped[str | None] = mapped_column(String(100))
+    status: Mapped[str] = mapped_column(String(20), default="queued")
+    output_url: Mapped[str | None] = mapped_column(Text)
+    expires_at: Mapped[str | None] = mapped_column(String(40))
+    gems_charged: Mapped[float] = mapped_column(Float, default=0)
+    gems_refunded: Mapped[float] = mapped_column(Float, default=0)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(String(40), default=now, index=True)
+    updated_at: Mapped[str] = mapped_column(String(40), default=now)
+
+
+class AdmissionLock(Base):
+    __tablename__ = "admission_lock"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    counter: Mapped[int] = mapped_column(Integer, default=0)
+
+
+def make_engine(url):
+    if url.startswith("sqlite"):
+        result = create_engine(url, connect_args={"check_same_thread": False, "timeout": 30})
+        @event.listens_for(result, "connect")
+        def foreign_keys(connection, _):
+            connection.execute("PRAGMA foreign_keys=ON")
+        return result
+    return create_engine(url, poolclass=NullPool, connect_args={"prepare_threshold": None})
+
+
+engine = make_engine(DATABASE_URL)
+Session = sessionmaker(engine, expire_on_commit=False)
+
+
+def initialize_local():
+    if DATABASE_URL.startswith("sqlite"):
+        Base.metadata.create_all(engine)
+        with Session.begin() as db:
+            if db.get(AdmissionLock, 1) is None:
+                db.add(AdmissionLock(id=1, counter=0))
+
