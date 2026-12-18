@@ -37,6 +37,22 @@ class Asset(Base):
     url: Mapped[str] = mapped_column(Text)
     expires_at: Mapped[str | None] = mapped_column(String(40))
     bytes: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    storage_object_key: Mapped[str | None] = mapped_column(Text)
+    verified_at: Mapped[str | None] = mapped_column(String(40))
+
+
+class Character(Base):
+    __tablename__ = "characters"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(Text, default="")
+    asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id"))
+    image_url: Mapped[str] = mapped_column(Text)
+    source_generation_id: Mapped[str | None] = mapped_column(ForeignKey("generations.id"))
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+    updated_at: Mapped[str] = mapped_column(String(40), default=now)
+    deleted_at: Mapped[str | None] = mapped_column(String(40))
 
 
 class Generation(Base):
@@ -57,6 +73,8 @@ class Generation(Base):
     model_params_json: Mapped[dict] = mapped_column(JSON, default=dict)
     submitted_config: Mapped[dict] = mapped_column(JSON, default=dict)
     request_payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    character_ids_json: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    character_snapshot_json: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     idempotency_key: Mapped[str] = mapped_column(String(100), unique=True)
     mage_request_id: Mapped[str | None] = mapped_column(String(100))
     status: Mapped[str] = mapped_column(String(20), default="queued")

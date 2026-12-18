@@ -1,5 +1,6 @@
 import hashlib
 import logging
+from io import BytesIO
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
@@ -10,6 +11,7 @@ from urllib.parse import urlparse, quote
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from itsdangerous import URLSafeSerializer, BadSignature
 from mage_space import Mage, MageAPIError, MageError
@@ -18,14 +20,17 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, func, update
 
 from app.config import MOCK, AUTO, LIMITS, SECRET
-from app.db import Session, Project, Asset, Generation, AdmissionLock, initialize_local, now, uid
+from app.db import Session, Project, Asset, Character, Generation, AdmissionLock, initialize_local, now, uid
 from app.catalog import catalog
 from app.model_router import route
-from app.prompts import manga_prompt, anime_prompt
+from app.prompts import manga_prompt, anime_prompt, with_audio_cue, without_audio_cue
 
 MEDIA = Path(__file__).parent / "media"
 TERMINAL = {"completed", "failed", "cancelled"}
 MAX_UPLOAD = 100 * 1024 * 1024
+
+def fallback_upload_limit():
+    return 4 * 1024 * 1024 if os.getenv("VERCEL") else MAX_UPLOAD
 signer = URLSafeSerializer(SECRET, salt="mangaka-session")
 
 logger = logging.getLogger("uvicorn.error")
@@ -93,7 +98,9 @@ def public_project(project):
 
 def public_job(job):
     data = {column.name: getattr(job, column.name) for column in Generation.__table__.columns
-            if column.name not in {"request_payload", "submitted_config", "idempotency_key"}}
+            if column.name not in {"request_payload", "submitted_config", "idempotency_key", "character_snapshot_json"}}
+    data["characters_used"] = [{k: member[k] for k in ("id", "name", "description")}
+                               for member in (job.character_snapshot_json or {}).get("members", [])]
     data["expired"] = expired(job.expires_at)
     data["submission_pending"] = job.status == "queued" and not job.mage_request_id
     return data
@@ -118,6 +125,10 @@ def validate_image(file, content_type):
             if image.format != {"image/png": "PNG", "image/jpeg": "JPEG"}[content_type]:
                 raise ValueError("format")
             image.verify()
+        # Decode the complete image too. JPEG verify alone can miss truncated data.
+        file.seek(0)
+        with Image.open(file) as image:
+            image.load()
         file.seek(0)
     except (OSError, ValueError, KeyError, Image.DecompressionBombError, SyntaxError):
         raise HTTPException(422, "Choose a valid JPEG or PNG image.")
@@ -126,11 +137,14 @@ def validate_image(file, content_type):
 def check_asset(asset):
     if expired(asset.expires_at):
         raise HTTPException(410, "This upload expired. Upload it again.")
+    if asset.verified_at:
+        return asset.url if MOCK else media_url(asset.url)
     if MOCK:
         if asset.bytes is None:
             raise HTTPException(409, "Complete your upload first.")
         from io import BytesIO
         validate_image(BytesIO(asset.bytes), asset.content_type)
+        asset.verified_at = now()
         return asset.url
     try:
         with httpx.stream("GET", media_url(asset.url), timeout=30, follow_redirects=False) as response:
@@ -143,12 +157,13 @@ def check_asset(asset):
                     if size > asset.size or size > MAX_UPLOAD:
                         raise HTTPException(413, "The image is larger than declared.")
                     file.write(chunk)
-                if size != asset.size:
-                    raise HTTPException(422, "The uploaded file size does not match.")
                 file.seek(0)
                 validate_image(file, asset.content_type)
+                if size != asset.size:
+                    logger.info("Verified valid CDN image rendition (%d bytes; upload declared %d).", size, asset.size)
     except httpx.HTTPError:
         raise HTTPException(503, "Could not verify your upload. Try again.")
+    asset.verified_at = now()
     return asset.url
 
 
@@ -162,7 +177,7 @@ def health():
 def models():
     return {"models": [
         {**{k:m[k] for k in ("architecture","model_id","name","description","type","supports_image_edit",
-                               "supports_image_to_video","supports_video_edit","max_references","default_gems")},
+                               "supports_image_to_video","supports_video_edit","supports_reference_images","supports_additional_references","max_references","default_gems","supports_audio_toggle","audio_default")},
          "durations":m["options"].get("duration", []), "resolutions":m["options"].get("resolution", []),
          "aspect_ratios":m["options"].get("aspect_ratio", []),
          "defaults":{k:v for k,v in m["defaults"].items() if k in {"duration","resolution","aspect_ratio"}}}
@@ -221,27 +236,69 @@ def sign_upload(data: UploadInput, request: Request):
     with Session.begin() as db:
         db.add(Asset(id=asset_id, owner=request.state.owner, content_type=data.content_type,
                      size=data.size, url=ticket["url"], expires_at=ticket["url_expires_at"]))
-    return {**ticket, "asset_id": asset_id}
+    return {**ticket, "asset_id": asset_id, "fallback_url": f"/api/uploads/{asset_id}",
+            "fallback_max_bytes": fallback_upload_limit()}
+
+
+def upload_via_backend(asset_id, owner, body):
+    with Session.begin() as db:
+        asset = db.scalar(select(Asset).where(Asset.id == asset_id, Asset.owner == owner).with_for_update())
+        if not asset:
+            raise HTTPException(404, "Upload not found.")
+        if len(body) != asset.size:
+            raise HTTPException(422, "Image size does not match.")
+        validate_image(BytesIO(body), asset.content_type)
+        if MOCK:
+            if asset.bytes is not None and asset.bytes != body:
+                raise HTTPException(409, "This image is already saved. Start a new upload.")
+            asset.bytes = body
+            asset.verified_at = now()
+            return
+        # A browser may have completed the PUT even though its CORS response failed.
+        try:
+            check_asset(asset)
+            return
+        except HTTPException as error:
+            if error.status_code not in {409, 503}:
+                raise
+        # Never change the source image of an existing creation or saved character.
+        linked = db.scalar(select(func.count()).select_from(Generation).where(Generation.reference_asset_id == asset_id))
+        saved = db.scalar(select(func.count()).select_from(Character).where(Character.asset_id == asset_id))
+        historical = any(
+            member.get("asset_id") == asset_id
+            for snapshot in db.scalars(select(Generation.character_snapshot_json).join(Project).where(Project.owner == owner))
+            for member in (snapshot or {}).get("members", [])
+        )
+        if linked or saved or historical or asset.storage_object_key:
+            raise HTTPException(409, "This image is already in use. Start a new upload.")
+        try:
+            with Mage(timeout=45, max_retries=1) as mage:
+                ticket = mage.uploads.upload(body, content_type=asset.content_type)
+            asset.url = media_url(ticket["url"])
+            asset.expires_at = ticket["url_expires_at"]
+            asset.verified_at = None
+        except MageError as error:
+            logger.warning("Server-side image upload failed (%s).", type(error).__name__)
+            raise HTTPException(503, "Could not transfer your image to Mage. Please try again.")
 
 
 @app.put("/api/uploads/{asset_id}")
-async def mock_put(asset_id: str, request: Request):
-    if not MOCK:
-        raise HTTPException(404)
-    with Session.begin() as db:
+async def put_upload(asset_id: str, request: Request):
+    with Session() as db:
         asset = owned_asset(db, request.state.owner, asset_id)
-        if asset.bytes is not None:
-            raise HTTPException(409, "Upload already completed.")
-        body = bytearray()
-        async for chunk in request.stream():
-            body.extend(chunk)
-            if len(body) > asset.size:
-                raise HTTPException(413, "Image too large.")
-        if len(body) != asset.size:
-            raise HTTPException(422, "Image size does not match.")
-        from io import BytesIO
-        validate_image(BytesIO(body), asset.content_type)
-        asset.bytes = bytes(body)
+        expected_size, content_type = asset.size, asset.content_type
+    if expected_size > fallback_upload_limit():
+        raise HTTPException(413, "This image is too large for the backup upload. Choose a smaller image.")
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != content_type:
+        raise HTTPException(422, "The image type does not match the upload.")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > expected_size:
+            raise HTTPException(413, "Image too large.")
+        body.extend(chunk)
+    if len(body) != expected_size:
+        raise HTTPException(422, "Image size does not match.")
+    await run_in_threadpool(upload_via_backend, asset_id, request.state.owner, bytes(body))
     return Response(status_code=204)
 
 
@@ -263,7 +320,7 @@ def asset_metadata(asset):
 
 @app.post("/api/uploads/{asset_id}/complete")
 def complete_upload(asset_id: str, request: Request):
-    with Session() as db:
+    with Session.begin() as db:
         asset = owned_asset(db, request.state.owner, asset_id)
         check_asset(asset)
         return asset_metadata(asset)
@@ -272,6 +329,194 @@ def complete_upload(asset_id: str, request: Request):
 @app.get("/api/assets/{asset_id}")
 def asset_details(asset_id: str, request: Request):
     return complete_upload(asset_id, request)
+
+
+def character_storage():
+    origin = os.getenv("SUPABASE_URL", "").rstrip("/")
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    if MOCK or not origin or not key:
+        return None
+    bucket = quote(os.getenv("SUPABASE_CHARACTER_BUCKET") or "mangaka-characters", safe="")
+    return origin, bucket, {"Authorization":f"Bearer {key}", "apikey":key}
+
+
+def read_character_image(url, content_type=None):
+    if MOCK:
+        if url == "/api/mock-media/manga":
+            raw = (MEDIA / "mock.png").read_bytes()
+            content_type = "image/png"
+        else:
+            raise HTTPException(422, "Choose a valid manga page.")
+    else:
+        try:
+            with httpx.stream("GET", media_url(url), timeout=30, follow_redirects=False) as response:
+                response.raise_for_status()
+                content_type = content_type or response.headers.get("content-type", "").split(";")[0]
+                raw = bytearray()
+                for chunk in response.iter_bytes():
+                    raw.extend(chunk)
+                    if len(raw) > MAX_UPLOAD:
+                        raise HTTPException(413, "The character image is too large.")
+                raw = bytes(raw)
+        except httpx.HTTPError:
+            raise HTTPException(503, "Could not retrieve the character image. Try again.")
+    validate_image(BytesIO(raw), content_type)
+    return raw, content_type
+
+
+def promote_character_asset(asset, raw=None):
+    storage = character_storage()
+    if not storage or asset.storage_object_key or expired(asset.expires_at):
+        return
+    origin, bucket, headers = storage
+    if raw is None:
+        raw, _ = read_character_image(asset.url, asset.content_type)
+    path = f"{asset.owner}/{asset.id}"
+    try:
+        with httpx.Client(timeout=60) as client:
+            response = client.post(f"{origin}/storage/v1/object/{bucket}/{quote(path, safe='/')}",
+                                   headers={**headers, "Content-Type":asset.content_type, "x-upsert":"true"},
+                                   content=raw)
+            response.raise_for_status()
+        asset.storage_object_key = path
+    except httpx.HTTPError:
+        logger.warning("Character storage copy unavailable; retaining the temporary image.")
+
+
+def character_image_url(asset, *, submission=False):
+    if MOCK:
+        if expired(asset.expires_at):
+            raise HTTPException(410, "A character image expired. Replace it before creating.")
+        return asset.url
+    if asset.storage_object_key:
+        storage = character_storage()
+        if storage:
+            origin, bucket, headers = storage
+            try:
+                response = httpx.post(f"{origin}/storage/v1/object/sign/{bucket}/{quote(asset.storage_object_key, safe='/')}",
+                                      headers=headers, json={"expiresIn":86400 if submission else 3600}, timeout=15)
+                response.raise_for_status()
+                path = response.json()["signedURL"]
+                if not path.startswith("/"):
+                    raise ValueError("Unexpected storage URL")
+                return origin + ("/storage/v1" if path.startswith("/object/") else "") + path
+            except (httpx.HTTPError, KeyError, ValueError):
+                if expired(asset.expires_at):
+                    raise HTTPException(503, "Saved character storage is temporarily unavailable.")
+    if expired(asset.expires_at):
+        raise HTTPException(410, "A character image expired. Replace it before creating.")
+    return asset.url
+
+
+def owned_character(db, owner, character_id):
+    character = db.get(Character, character_id)
+    if not character or character.deleted_at:
+        raise HTTPException(404, "Character not found.")
+    owned_project(db, owner, character.project_id)
+    return character
+
+
+def public_character(db, character):
+    asset = db.get(Asset, character.asset_id)
+    url, status = None, "expired"
+    if asset:
+        try:
+            url = character_image_url(asset)
+            status = "durable" if asset.storage_object_key and url != asset.url else "temporary"
+        except HTTPException as error:
+            status = "unavailable" if error.status_code == 503 else "expired"
+    return {"id":character.id, "project_id":character.project_id, "name":character.name,
+            "description":character.description, "asset_id":character.asset_id, "image_url":url,
+            "source_generation_id":character.source_generation_id, "storage_status":status,
+            "expires_at":asset.expires_at if asset and status != "durable" else None,
+            "created_at":character.created_at, "updated_at":character.updated_at}
+
+
+def character_asset(db, owner, project_id, asset_id, source_id):
+    if bool(asset_id) == bool(source_id):
+        raise HTTPException(400, "Choose one portrait or manga page.")
+    if source_id:
+        source = completed(db.get(Generation, source_id), project_id, "manga")
+        if source.origin == "uploaded" and source.reference_asset_id:
+            asset_id = source.reference_asset_id
+        else:
+            asset = db.scalar(select(Asset).where(Asset.owner == owner, Asset.url == source.output_url))
+            if not asset:
+                raw, content_type = read_character_image(source.output_url)
+                asset = Asset(owner=owner, url=source.output_url, content_type=content_type,
+                              size=len(raw), expires_at=source.expires_at, bytes=raw if MOCK else None,
+                              verified_at=now())
+                db.add(asset)
+                db.flush()
+                promote_character_asset(asset, raw)
+                return asset
+            asset_id = asset.id
+    asset = owned_asset(db, owner, asset_id)
+    if not asset.storage_object_key:
+        check_asset(asset)
+        promote_character_asset(asset)
+    return asset
+
+
+class CharacterCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=300)
+    asset_id: str | None = None
+    source_generation_id: str | None = None
+
+
+class CharacterUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=300)
+    asset_id: str | None = None
+    source_generation_id: str | None = None
+
+
+@app.get("/api/projects/{project_id}/characters")
+def list_characters(project_id: str, request: Request):
+    with Session() as db:
+        owned_project(db, request.state.owner, project_id)
+        characters = db.scalars(select(Character).where(Character.project_id == project_id, Character.deleted_at.is_(None)).order_by(Character.created_at, Character.id))
+        return {"characters":[public_character(db, c) for c in characters]}
+
+
+@app.post("/api/projects/{project_id}/characters", status_code=201)
+def create_character(project_id: str, data: CharacterCreate, request: Request):
+    with Session.begin() as db:
+        owned_project(db, request.state.owner, project_id)
+        if not data.name.strip() or (data.source_generation_id and not data.description.strip()):
+            raise HTTPException(400, "Enter a name and describe the character if saving from manga.")
+        asset = character_asset(db, request.state.owner, project_id, data.asset_id, data.source_generation_id)
+        character = Character(project_id=project_id, name=data.name.strip(), description=data.description.strip(),
+                              asset_id=asset.id, image_url=asset.url, source_generation_id=data.source_generation_id)
+        db.add(character)
+        db.flush()
+        return public_character(db, character)
+
+
+@app.patch("/api/characters/{character_id}")
+def update_character(character_id: str, data: CharacterUpdate, request: Request):
+    with Session.begin() as db:
+        character = owned_character(db, request.state.owner, character_id)
+        name = data.name.strip() if data.name is not None else character.name
+        description = data.description.strip() if data.description is not None else character.description
+        source = data.source_generation_id if data.asset_id or data.source_generation_id else character.source_generation_id
+        if not name or (source and not description):
+            raise HTTPException(400, "Enter a name and describe the character if saving from manga.")
+        if data.asset_id or data.source_generation_id:
+            asset = character_asset(db, request.state.owner, character.project_id, data.asset_id, data.source_generation_id)
+            character.asset_id, character.image_url = asset.id, asset.url
+            character.source_generation_id = data.source_generation_id
+        character.name, character.description, character.updated_at = name, description, now()
+        return public_character(db, character)
+
+
+@app.delete("/api/characters/{character_id}", status_code=204)
+def delete_character(character_id: str, request: Request):
+    with Session.begin() as db:
+        character = owned_character(db, request.state.owner, character_id)
+        character.deleted_at = character.updated_at = now()
+    return Response(status_code=204)
 
 
 class UploadedManga(BaseModel):
@@ -314,6 +559,7 @@ class GenerationInput(BaseModel):
     reference_asset_id: str | None = None
     reference_image_url: str | None = None
     style: Literal["shonen", "cozy", "seinen", "classic"] | None = None
+    character_ids: list[str] | None = Field(default=None, max_length=100)
     idempotency_key: str = Field(default_factory=uid, min_length=8, max_length=64)
 
 
@@ -362,6 +608,43 @@ def reserve(db, owner, kind):
         raise HTTPException(429, "The creation budget has been reached for this period.")
 
 
+def character_members(db, data, parent, owner):
+    if parent and data.action in {"regenerate", "edit_prompt"}:
+        members = [dict(m) for m in (parent.character_snapshot_json or {}).get("members", [])]
+        if data.character_ids is not None and data.character_ids != [m["id"] for m in members]:
+            raise HTTPException(400, "This action uses the original cast. Refine to use your current cast.")
+    else:
+        members = []
+        for character_id in dict.fromkeys(data.character_ids or []):
+            character = owned_character(db, owner, character_id)
+            if character.project_id != data.project_id:
+                raise HTTPException(404, "Character not found in this story.")
+            members.append({"id":character.id, "name":character.name, "description":character.description,
+                            "asset_id":character.asset_id})
+    for member in members:
+        asset = owned_asset(db, owner, member["asset_id"])
+        if not asset.storage_object_key and character_storage() and not expired(asset.expires_at):
+            promote_character_asset(asset)
+        member["image_url"] = character_image_url(asset, submission=True)
+    return members
+
+
+def cast_suffix(members, base_count):
+    if not members:
+        return ""
+    lines = ["Maintain these characters' faces, hair, outfits and distinguishing details using their corresponding reference images. Include them where the story calls for them."]
+    for index, member in enumerate(members, base_count+1):
+        name = member["name"].replace("@", "")
+        description = member["description"].replace("@", "")
+        lines.append(f"Reference {index}: {name}. {description}")
+    return "\n\n" + "\n".join(lines)
+
+
+def without_cast_prompt(job):
+    suffix = (job.character_snapshot_json or {}).get("prompt_suffix", "")
+    return job.model_prompt[:-len(suffix)] if suffix and job.model_prompt.endswith(suffix) else job.model_prompt
+
+
 def prepare(db, data, kind, owner):
     owned_project(db, owner, data.project_id)
     parent = db.get(Generation, data.parent_id) if data.parent_id else None
@@ -385,12 +668,22 @@ def prepare(db, data, kind, owner):
         reference_id = parent.reference_asset_id
     reference = check_asset(owned_asset(db, owner, reference_id)) if reference_id else None
     instruction = data.user_prompt.strip()
+    members = character_members(db, data, parent, owner)
     if parent and data.action == "regenerate":
         if parent.origin == "uploaded":
             raise HTTPException(422, "Refine the uploaded page or create a new manga.")
-        config = dict(parent.submitted_config)
+        import copy
+        config = copy.deepcopy(parent.submitted_config)
         config.pop("seed", None)
-        return parent.user_prompt, parent.architecture, parent.model_id, config, reference_id, source, parent.selection_mode
+        snapshot = parent.character_snapshot_json or {}
+        for old, fresh in zip(snapshot.get("members", []), members):
+            field, index = old["field"], old["index"]
+            if index is None:
+                config[field] = fresh["image_url"]
+            else:
+                config[field][index] = fresh["image_url"]
+            fresh.update(field=field, index=index)
+        return parent.user_prompt, parent.architecture, parent.model_id, config, reference_id, source, parent.selection_mode, {"members":members,"prompt_suffix":snapshot.get("prompt_suffix","")}
     if kind == "manga" and not instruction:
         raise HTTPException(422, "Describe your story or change.")
     if parent and data.action == "refine" and not instruction:
@@ -419,14 +712,30 @@ def prepare(db, data, kind, owner):
         image = source.output_url
         video = original_parent.output_url if original_parent else None
         if data.action == "refine" and parent:
-            instruction_for_model = parent.model_prompt + "\nAdditional direction: " + instruction
+            instruction_for_model = without_audio_cue(without_cast_prompt(parent)) + "\nAdditional direction: " + instruction
         else:
             instruction_for_model = instruction
         prompt = anime_prompt(instruction_for_model, source.origin == "uploaded")
-    architecture, model_id, config = route(kind, data.selection_mode, data.architecture, data.model_id, data.model_params, prompt, image, video, reference)
+    architecture, model_id, config = route(kind, data.selection_mode, data.architecture, data.model_id, data.model_params, prompt, image, video, reference, [m["image_url"] for m in members])
     if video and any(value == video or value == [video] for key, value in config.items() if key != "prompt"):
         config["prompt"] = anime_prompt(instruction, editing=True)
-    return instruction, architecture, model_id, config, reference_id, source, data.selection_mode
+    model = next(m for m in catalog.get() if m["architecture"] == architecture and m["model_id"] == model_id)
+    if kind == "anime":
+        config["prompt"] = with_audio_cue(config["prompt"], any(config.get(key) is True for key in ("generate_audio", "audio")))
+    suffix = ""
+    if members:
+        primary, additional = model["reference_field"], model["additional_reference_field"]
+        positions = ([(primary, None)] if primary in config else []) + [(additional, i) for i in range(len(config.get(additional, [])))]
+        base_count = len(positions) - len(members)
+        for member, (field, index) in zip(members, positions[base_count:]):
+            member.update(field=field, index=index)
+        suffix = cast_suffix(members, base_count)
+        config["prompt"] += suffix
+    if members or kind == "anime":
+        from jsonschema import Draft202012Validator
+        if (architecture == "melon" and len(config["prompt"]) > 5000) or not Draft202012Validator(model["schema"]).is_valid(config):
+            raise HTTPException(400, "Shorten your story or character descriptions.")
+    return instruction, architecture, model_id, config, reference_id, source, data.selection_mode, {"members":members,"prompt_suffix":suffix}
 
 
 def apply_status(job, result):
@@ -489,17 +798,20 @@ def create_generation(data, request, kind):
         db.execute(update(AdmissionLock).where(AdmissionLock.id == 1).values(counter=AdmissionLock.counter+1))
         existing = db.scalar(select(Generation).where(Generation.idempotency_key == key))
         if existing:
-            if existing.request_payload != payload or existing.type != kind:
+            previous = {**existing.request_payload}
+            previous.setdefault("character_ids", None)
+            if previous != payload or existing.type != kind:
                 raise HTTPException(409, "This submission key was already used.")
             job_id = existing.id
         else:
             reserve(db, owner, kind)
-            instruction, architecture, model_id, config, ref, source, mode = prepare(db, data, kind, owner)
+            instruction, architecture, model_id, config, ref, source, mode, cast = prepare(db, data, kind, owner)
             job = Generation(project_id=data.project_id, parent_id=data.parent_id, source_manga_id=source.id if source else None,
                              reference_asset_id=ref, type=kind, action=data.action, selection_mode=mode, user_prompt=instruction,
                              model_prompt=config["prompt"], architecture=architecture, model_id=model_id,
                              model_params_json={k:v for k,v in config.items() if k in {"aspect_ratio","duration","resolution","audio","generate_audio"}},
-                             submitted_config=config, request_payload=payload, idempotency_key=key)
+                             submitted_config=config, request_payload=payload, idempotency_key=key,
+                             character_ids_json=[m["id"] for m in cast["members"]], character_snapshot_json=cast)
             db.add(job)
             db.flush()
             job_id = job.id

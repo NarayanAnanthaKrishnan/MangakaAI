@@ -14,6 +14,8 @@ def fixture(architecture, name, kind, variants, reference=True, video=False):
         options["duration"] = ["4", "5", "10", "16"]
     properties = {k: {"type": "string", "enum": v} for k, v in options.items()}
     properties["prompt"] = {"type": "string"}
+    if architecture == "melon":
+        properties["generate_audio"] = {"type": "boolean", "default": False}
     if reference:
         properties["image"] = {"type": "string"}
         properties["additional_images"] = {"type": "array", "items": {"type": "string"}}
@@ -21,7 +23,7 @@ def fixture(architecture, name, kind, variants, reference=True, video=False):
         properties["videos"] = {"type": "array", "items": {"type": "string"}}
     return {"id": architecture, "name": name, "type": kind, "description": name,
             "options": options, "base_config": {k: v[0] for k, v in options.items()},
-            "options_by_model": {}, "max_images": 7 if reference else 0,
+            "options_by_model": {}, "max_images": (10 if architecture == "mango" else 7) if reference else 0,
             "image_inputs": {"references": {"field": "image", "additional_field": "additional_images"} if reference else None},
             "video_inputs": {"field": "videos"} if video else None,
             "input_schema": {"properties": properties, "required": ["prompt"]},
@@ -34,6 +36,27 @@ MOCK_CATALOG = {"architectures": [
     fixture("melon", "Melon", "video", ["melon-pro", "melon"]),
     fixture("cherry", "Cherry", "video", ["cherry-2-pro"], video=True),
 ]}
+
+
+def audio_option(kind, props, base, options):
+    """Discover a user-controllable audio output switch."""
+    if kind != "video":
+        return None, None
+    for field in ("generate_audio", "audio"):
+        prop = props.get(field, {})
+        types = prop.get("type")
+        if types != "boolean" and not (isinstance(types, list) and "boolean" in types):
+            continue
+        if "const" in prop:
+            continue
+        if any(tokens is not None and not {"true", "false"}.issubset({str(value).lower() for value in tokens})
+               for tokens in (options.get(field), prop.get("enum"))):
+            continue
+        default = base.get(field, prop.get("default", False))
+        if not isinstance(default, bool):
+            default = str(default).lower() == "true"
+        return field, default
+    return None, None
 
 
 def normalize(payload):
@@ -49,10 +72,13 @@ def normalize(payload):
         for variant in variants:
             valid = {**options, **arch.get("options_by_model", {}).get(variant, {})}
             valid.pop("model_id", None)
+            audio_field, audio_default = audio_option(arch["type"], props, base, valid)
             images = arch.get("image_inputs") or {}
             refs = images.get("references") or {}
             video = arch.get("video_inputs") or {}
             max_refs = arch.get("max_images_by_model", {}).get(variant, arch.get("max_images", 0))
+            if variant in {"mango-v4", "melon-pro"}:
+                max_refs = min(max_refs, 10 if variant == "mango-v4" else 7)
             reference = refs.get("field") if max_refs else None
             first = images.get("first_frame")
             video_field = video.get("field")
@@ -64,10 +90,13 @@ def normalize(payload):
                 "options": valid, "defaults": defaults, "default_gems": arch.get("gems"),
                 "price_is_architecture_default": True, "max_references": max_refs,
                 "reference_field": reference, "additional_reference_field": refs.get("additional_field") if reference else None,
-                "first_frame_field": first, "video_field": video_field,
+                "first_frame_field": first, "last_frame_field": images.get("last_frame"), "video_field": video_field,
+                "supports_reference_images": bool(reference),
+                "supports_additional_references": bool(reference and refs.get("additional_field") and max_refs > 1),
                 "supports_image_edit": arch["type"] == "image" and bool(reference),
                 "supports_image_to_video": arch["type"] == "video" and bool(reference or first),
                 "supports_video_edit": bool(video_field), "schema": schema, "provider_defaults": base,
+                "audio_field": audio_field, "supports_audio_toggle": bool(audio_field), "audio_default": audio_default,
                 "has_model_id": "model_id" in props or "model_id" in options or "model_id" in base,
             })
     return models

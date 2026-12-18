@@ -3,12 +3,12 @@ import { resolve } from "node:path";
 export default defineConfig({
   testDir: "./tests",
   timeout: 45000,
-  use: { baseURL: "http://127.0.0.1:3000", headless: true },
+  use: { baseURL: "http://127.0.0.1:3101", headless: true },
   webServer: [
-    { command: "python -m uvicorn main:app --app-dir ../backend --host 127.0.0.1 --port 8000",
-      url: "http://127.0.0.1:8000/api/health",
+    { command: "python -m uvicorn main:app --app-dir ../backend --host 127.0.0.1 --port 8101",
+      url: "http://127.0.0.1:8101/api/health",
       env: { MANGAKA_TEST_MODE: "true", DATABASE_URL: "sqlite:///" + resolve("../playwright.sqlite3").replaceAll("\\","/") },
-      reuseExistingServer: !process.env.CI },
-    { command: "npm run dev", url: "http://127.0.0.1:3000", reuseExistingServer: !process.env.CI }
+      reuseExistingServer: false },
+    { command: "npm run dev -- --port 3101", env: { BACKEND_ORIGIN: "http://127.0.0.1:8101" }, url: "http://127.0.0.1:3101", reuseExistingServer: false }
   ],
 });

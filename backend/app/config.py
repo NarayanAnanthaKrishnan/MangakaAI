@@ -43,6 +43,6 @@ AUTO = {
     "anime": {
         "architecture": os.getenv("AUTO_VIDEO_ARCHITECTURE", "melon"),
         "model_id": os.getenv("AUTO_VIDEO_MODEL", "melon-pro"),
-        "params": {"aspect_ratio": os.getenv("AUTO_VIDEO_ASPECT_RATIO", "16:9"), "resolution": os.getenv("AUTO_VIDEO_RESOLUTION", "720p"), "duration": os.getenv("AUTO_VIDEO_DURATION", "10")},
+        "params": {"aspect_ratio": os.getenv("AUTO_VIDEO_ASPECT_RATIO", "16:9"), "resolution": os.getenv("AUTO_VIDEO_RESOLUTION", "720p"), "duration": os.getenv("AUTO_VIDEO_DURATION", "10"), "generate_audio": flag("AUTO_VIDEO_GENERATE_AUDIO", "true")},
     },
 }

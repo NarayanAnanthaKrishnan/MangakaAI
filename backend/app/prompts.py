@@ -1,4 +1,4 @@
-﻿STYLES = {
+STYLES = {
     "shonen": "Dynamic action, bold expressive ink, energetic motion.",
     "cozy": "Gentle everyday atmosphere, delicate lines, quiet emotion.",
     "seinen": "Dramatic shadows, intricate inkwork, grounded atmosphere.",
@@ -23,3 +23,14 @@ def anime_prompt(instruction, uploaded=False, editing=False):
             "Follow the panels in narrative order. Maintain consistent character design and mood. "
             "Natural motion, smooth camera work. Do NOT show panel borders or white gutters."
             + (f" Direction: {instruction}" if instruction else ""))
+
+
+AUDIO_CUE = "\nInclude natural ambient sound effects and subtle cinematic audio matching the scene, with no narration."
+
+
+def without_audio_cue(prompt):
+    return prompt.removesuffix(AUDIO_CUE)
+
+
+def with_audio_cue(prompt, enabled):
+    return without_audio_cue(prompt) + (AUDIO_CUE if enabled else "")

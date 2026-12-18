@@ -84,3 +84,29 @@ The Playwright configuration starts both services in isolated mock mode. Backend
 ## Live-only studio update
 
 The initial Supabase migration is applied. Restart previously running backend processes after changing the environment. Custom now loads the catalog independently of project history, and the composer contains the attachment and mode controls. The catalog exposes a retry action on upstream failure. Paid generation remains blocked by the backend until positive quota values are configured.
+
+## Story cast
+
+Cast is optional and appears inside a story after the initial creation or upload. Add a named portrait through the existing signed JPEG/PNG upload flow, or select Save character on a completed manga page and describe the intended person. A full page is retained as the reference; upload a close-up for greater precision. No separate portrait generation or Gem charge is incurred by saving, editing or removing a character.
+
+Cast selections persist locally per story. New creations and refinements use the current selection. Regeneration and Edit original story reuse the stored cast snapshot, including the historical image asset and descriptions. Removing a character only hides it from the active cast. The live catalog supplies compatibility and capacity; Mango 4 allows ten references and Melon Pro seven, with source pages and one-off references counted toward the total. Melon never mixes frame inputs with reference images.
+
+Migration 0002_story_cast adds characters, durable asset storage keys and immutable generation cast metadata. It must be applied before deploying the new API. It has already been applied to the configured development PostgreSQL database. Configure SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and a private SUPABASE_CHARACTER_BUCKET for permanent copies. Without storage credentials, Mage-backed characters are temporary and display their expiration; replace an expired image through the character drawer. Reference attachment adds no separate generation request; actual provider billing is recorded as before.
+
+## Native anime sound
+
+New Auto anime requests enable native audio by default (AUTO_VIDEO_GENERATE_AUDIO=true, override on the backend if needed). Melon and Melon Pro use the boolean generate_audio, which Mage documents as false by default. Custom exposes an Audio switch only for video models with a controllable boolean audio output field, using the catalog default and mapping to the provider field. Enabled audio adds natural ambience and effects guidance, without narration. Regeneration preserves the stored config, including legacy silent videos; use Bring to life again to create a new version with sound.
+
+Four previously completed 720p, 10-second Melon Pro jobs omitted generate_audio and each billed exactly 1,050 Gems. The published price is 105 Gems/second at 720p, with no separate audio surcharge listed. The audio-enabled charge is expected to be 1,050 Gems but remains unverified until the next normal live creation. The running application's normalized catalog reported a 147-Gem architecture default, which is a different configuration. Direct raw catalog access from the execution environment failed; the SDK and official documentation confirm the boolean parameter. No separate paid comparison was submitted.
+
+## Browser upload recovery
+
+Some browsers cannot PUT directly to Mage's signed Google Storage upload URLs. The shared upload helper now automatically retries a rejected cross-origin upload through the same-origin PUT /api/uploads/{asset_id} fallback. The backend validates the declared JPEG/PNG and exact size, uses the official Mage SDK to transfer the original bytes, and retains the existing owned asset ID. It checks whether the initial upload already succeeded before retransferring, and never rewrites a linked creation or character asset. Both direct and backup transfers still use /complete before registration.
+
+The backup accepts up to 100 MB locally and 4 MB on Vercel. Larger deployed images retain the direct signed upload path. Direct Supabase Storage staging for oversized cross-origin failures remains a deployment follow-up once storage credentials and bucket limits are configured.
+
+Verification: 12 backend tests pass, frontend TypeScript checks pass, and a browser regression test was added for blocked signed PUTs. The browser test servers use isolated ports and a test database, so they cannot reuse the live studio. A zero-Gem SDK upload check could not reach Mage in the current execution environment. Restart the Python backend to load the new handler.
+
+### Recovering a failed manga registration
+
+The upload registration now persists successful image verification and reuses it for subsequent operations. The latest migration (0003_verified_uploads) has been applied to the configured development database. Direct server-side transfers still validate the original declared file size; trusted CDN read-back may be smaller if it is a valid complete JPEG/PNG, while oversized, invalid, or expired images remain rejected. For the prior file-size-mismatch error, restart the backend and use Recover submission to register the existing uploaded image without transferring it again.

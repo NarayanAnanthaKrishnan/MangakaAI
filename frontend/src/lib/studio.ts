@@ -1,3 +1,5 @@
+export type Character = {id:string;project_id:string;name:string;description:string;asset_id:string|null;image_url:string|null;source_generation_id:string|null;storage_status:"durable"|"temporary"|"expired"|"unavailable";expires_at:string|null;created_at:string;updated_at:string};
+export type ModelParams = Record<string,string|boolean>;
 export type Kind = "manga" | "anime";
 export type Mode = "auto" | "custom";
 export type Action = "create" | "refine" | "edit_prompt" | "regenerate";
@@ -5,18 +7,18 @@ export type Job = {
   id: string; project_id: string; parent_id: string | null; source_manga_id: string | null;
   reference_asset_id: string | null; type: Kind; origin: string; action: Action;
   user_prompt: string; selection_mode: Mode; model_id: string | null; architecture: string | null;
-  model_params_json: Record<string,string>; status: "queued"|"in_progress"|"completed"|"failed"|"cancelled";
+  model_params_json: ModelParams; status: "queued"|"in_progress"|"completed"|"failed"|"cancelled";
   output_url: string | null; created_at: string; expired: boolean; submission_pending: boolean;
-  gems_charged: number; error_message: string | null;
+  gems_charged: number; error_message: string | null; character_ids_json?:string[]; characters_used?:{id:string;name:string;description:string}[];
 };
 export type Project = {id:string; title:string; created_at:string};
 export type Asset = {asset_id:string; url:string; content_type:string; size:number; expires_at:string};
 export type Model = {architecture:string;model_id:string;name:string;description:string;type:"image"|"video";
-  supports_image_edit:boolean;supports_image_to_video:boolean;supports_video_edit:boolean;
+  supports_image_edit:boolean;supports_image_to_video:boolean;supports_video_edit:boolean;supports_reference_images:boolean;supports_additional_references:boolean;
   max_references:number;durations:string[];resolutions:string[];aspect_ratios:string[];
-  default_gems:number|null;defaults:Record<string,string>};
-export type Catalog = {models:Model[];auto:Record<Kind,{architecture:string;model_id:string;params:Record<string,string>}>};
-export type Ticket = Asset & {upload_url:string;method:string;headers:Record<string,string>};
+  default_gems:number|null;defaults:Record<string,string>;supports_audio_toggle:boolean;audio_default:boolean|null};
+export type Catalog = {models:Model[];auto:Record<Kind,{architecture:string;model_id:string;params:ModelParams}>};
+export type Ticket = Asset & {upload_url:string;method:string;headers:Record<string,string>;fallback_url?:string;fallback_max_bytes?:number};
 export type Pending = {path:string;payload:Record<string,unknown>};
 export const active = (j:Job) => j.status==="queued" || j.status==="in_progress";
 export class ApiError extends Error { constructor(message:string, public status:number, public code?:string){super(message);} }
@@ -25,6 +27,13 @@ export function submissionRejected(error:unknown):boolean {
     error.code === "creation_limits_unconfigured" ||
     (error.status >= 400 && error.status < 500 && error.status !== 408)
   );
+}
+export function pendingSubmissionRejected(error:unknown,pending:Pending):boolean {
+  // Older servers may reject a valid uploaded image on CDN read-back.
+  // Retain the existing asset registration so it can be recovered after an upgrade.
+  if(pending.path==="/generations/upload-manga"&&error instanceof ApiError&&error.status===422&&
+      error.message==="The uploaded file size does not match.")return false;
+  return submissionRejected(error);
 }
 export async function api<T>(path:string, init?:RequestInit):Promise<T> {
   const response=await fetch("/api"+path,{...init,credentials:"same-origin",cache:"no-store",
@@ -51,3 +60,48 @@ export function read<T>(key:string,fallback:T):T {
 export function save(key:string,value:unknown){try{localStorage.setItem(key,JSON.stringify(value));}catch{}}
 export function remove(key:string){try{localStorage.removeItem(key);}catch{}}
 export const label=(name:string|null)=>name?name.split("-").map(s=>s.charAt(0).toUpperCase()+s.slice(1)).join(" "):"Uploaded image";
+
+async function uploadComplete(assetId:string):Promise<Asset>{
+  return post<Asset>("/uploads/"+assetId+"/complete",{});
+}
+
+export async function uploadImage(file:File,onTicket?:(ticket:Ticket)=>void):Promise<Asset>{
+  if(!["image/jpeg","image/png"].includes(file.type)||file.size===0||file.size>100*1024*1024)throw new Error("Choose a JPEG or PNG image up to 100 MB.");
+  let ticket:Ticket;
+  try {
+    ticket=await post<Ticket>("/uploads/sign",{content_type:file.type,size:file.size});
+  } catch(error) {
+    if(error instanceof ApiError)throw error;
+    throw new Error("Could not connect to the studio to start your upload. Please try again.");
+  }
+  onTicket?.(ticket);
+  try {
+    const response=await fetch(ticket.upload_url,{method:ticket.method,headers:ticket.headers,body:file,credentials:ticket.upload_url.startsWith("/")?"same-origin":"omit"});
+    if(!response.ok)throw new Error("Storage rejected the upload.");
+  } catch {
+    // Some signed storage endpoints reject browser cross-origin transfers.
+    // Reuse the same owned asset and let the server send the original bytes.
+    if(!ticket.upload_url.startsWith("/")){
+      const fallback=ticket.fallback_url;
+      if(!fallback||file.size>(ticket.fallback_max_bytes??0))throw new Error("Direct image upload failed. This file is too large for the backup upload. Try a smaller image.");
+      try {
+        const response=await fetch(fallback,{method:"PUT",headers:{"Content-Type":file.type},body:file,credentials:"same-origin"});
+        if(!response.ok){
+          const data=await response.json().catch(()=>null);
+          throw new Error(typeof data?.detail==="string"?data.detail:"The backup image upload could not finish.");
+        }
+      } catch(error) {
+        if(error instanceof TypeError)throw new Error("Could not connect to the studio to finish your image upload. Please try again.");
+        throw error;
+      }
+    } else {
+      throw new Error("The image upload could not finish. Please select the image again.");
+    }
+  }
+  try {
+    return await uploadComplete(ticket.asset_id);
+  } catch(error) {
+    if(error instanceof ApiError)throw error;
+    throw new Error("Your image was transferred, but the studio could not verify it. Please try again.");
+  }
+}
