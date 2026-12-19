@@ -227,8 +227,13 @@ def test_story_cast_lineage_and_compatibility(client):
         assert config["additional_images"] == [char["image_url"]]
         assert "Ren" in config["prompt"]
         assert "first_image" not in config and "last_image" not in config
-    incompatible=client.post("/api/generations/manga",json={"project_id":project,"user_prompt":"A cat","character_ids":[char["id"]],"selection_mode":"custom","architecture":"anima","model_id":"anima"})
-    assert incompatible.status_code == 400,incompatible.text
+    text_fallback=client.post("/api/generations/manga",json={"project_id":project,"user_prompt":"A cat","character_ids":[char["id"]],"selection_mode":"custom","architecture":"anima","model_id":"anima"})
+    assert text_fallback.status_code == 202,text_fallback.text
+    assert text_fallback.json()["characters_used"][0]["portrait_used"] is False
+    with Session() as db:
+        config = db.get(Generation,text_fallback.json()["id"]).submitted_config
+        assert "image" not in config and "additional_images" not in config
+        assert "Scar on left eye" in config["prompt"]
     other=new_project(client)
     assert client.post("/api/generations/manga",json={"project_id":other,"user_prompt":"Cat","character_ids":[char["id"]]}).status_code == 404
     with TestClient(app) as stranger:
@@ -449,3 +454,125 @@ def test_cdn_recovery_of_unverified_asset_rejects_invalid_or_oversized_data(clie
     assert response.status_code==201,response.text
     with Session() as db:
         assert db.get(Asset,asset_id).verified_at is not None
+
+
+def test_cast_before_first_manga(client):
+    project = client.post("/api/projects", json={}).json()["id"]
+    raw = (Path(__file__).parents[1] / "media/mock.png").read_bytes()
+    ticket = client.post("/api/uploads/sign", json={"content_type": "image/png", "size": len(raw)}).json()
+    assert client.put(ticket["upload_url"], content=raw, headers=ticket["headers"]).status_code == 204
+    character = client.post(f"/api/projects/{project}/characters", json={
+        "name": "Hana", "asset_id": ticket["asset_id"]
+    })
+    assert character.status_code == 201, character.text
+    assert client.get(f"/api/projects/{project}").json()["generations"] == []
+    payload = {"project_id": project, "user_prompt": "Hana explores a shrine",
+               "character_ids": [character.json()["id"]]}
+    response = client.post("/api/generations/manga", json=payload)
+    assert response.status_code == 202, response.text
+    assert response.json()["character_ids_json"] == payload["character_ids"]
+    with Session() as db:
+        config = db.get(Generation, response.json()["id"]).submitted_config
+        assert config["image"] == character.json()["image_url"]
+        assert "Reference 1: Hana." in config["prompt"]
+    assert client.get(f"/api/projects/{project}").json()["project"]["title"] == payload["user_prompt"]
+    finish(client, response.json())
+    assert client.post("/api/generations/manga", json={**payload, "user_prompt": "New adventure"}).status_code == 202
+    assert client.get(f"/api/projects/{project}").json()["project"]["title"] == payload["user_prompt"]
+
+
+def test_optional_character_portraits_and_mixed_cast(client):
+    project = new_project(client)
+    characters_url = f"/api/projects/{project}/characters"
+    assert client.post(characters_url, json={"name": "Empty", "description": "  "}).status_code == 400
+    described = client.post(characters_url, json={"name": "Akira", "description": "Dark cloak and red scarf"})
+    assert described.status_code == 201, described.text
+    described = described.json()
+    assert described["storage_status"] == "description_only"
+    assert described["asset_id"] is None and described["image_url"] is None
+    raw = (Path(__file__).parents[1] / "media/mock.png").read_bytes()
+    portrait_characters = []
+    for name, description in (("Hana", "Short black hair"), ("Ren", "")):
+        ticket = client.post("/api/uploads/sign", json={"content_type": "image/png", "size": len(raw)}).json()
+        assert client.put(ticket["upload_url"], content=raw, headers=ticket["headers"]).status_code == 204
+        result = client.post(characters_url, json={"name": name, "description": description, "asset_id": ticket["asset_id"]})
+        assert result.status_code == 201, result.text
+        portrait_characters.append(result.json())
+    hana, ren = portrait_characters
+    ids = [described["id"], hana["id"], ren["id"]]
+    assert client.get(f"/api/projects/{project}").json()["generations"] == []
+    request = {"project_id": project, "user_prompt": "Explore a shrine", "character_ids": ids}
+    created = client.post("/api/generations/manga", json=request)
+    assert created.status_code == 202, created.text
+    manga = finish(client, created.json())
+    assert manga["character_ids_json"] == ids
+    assert [c["portrait_used"] for c in manga["characters_used"]] == [False, True, True]
+    with Session() as db:
+        config = db.get(Generation, manga["id"]).submitted_config
+        assert config["image"] == hana["image_url"]
+        assert config["additional_images"] == [ren["image_url"]]
+        assert "Character: Akira. Dark cloak and red scarf" in config["prompt"]
+        assert "Reference 1: Hana. Short black hair" in config["prompt"]
+        assert "Reference 2: Ren." in config["prompt"]
+    # A text-only model can use descriptions, but a portrait alone is incompatible.
+    custom = {**request, "selection_mode": "custom", "architecture": "anima", "model_id": "anima"}
+    assert client.post("/api/generations/manga", json=custom).status_code == 400
+    fallback = client.post("/api/generations/manga", json={**custom, "character_ids": ids[:2]})
+    assert fallback.status_code == 202, fallback.text
+    fallback = finish(client, fallback.json())
+    with Session() as db:
+        config = db.get(Generation, fallback["id"]).submitted_config
+        assert "image" not in config and "additional_images" not in config
+        assert "Character: Akira. Dark cloak and red scarf" in config["prompt"]
+        assert "Character: Hana. Short black hair" in config["prompt"]
+    replay = client.post("/api/generations/manga", json={"project_id": project, "parent_id": fallback["id"], "action": "regenerate"})
+    assert replay.status_code == 202, replay.text
+    assert [c["portrait_used"] for c in replay.json()["characters_used"]] == [False, False]
+    # Replacing a portrait must not modify older generations.
+    assert client.patch("/api/characters/"+ren["id"], json={"remove_portrait": True}).status_code == 400
+    removed = client.patch("/api/characters/"+hana["id"], json={"remove_portrait": True, "description": "Long brown hair"})
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["image_url"] is None and removed.json()["storage_status"] == "description_only"
+    assert client.patch("/api/characters/"+described["id"], json={"description": ""}).status_code == 400
+    replaced = client.patch("/api/characters/"+described["id"], json={"asset_id": ren["asset_id"]})
+    assert replaced.status_code == 200, replaced.text
+    replay = client.post("/api/generations/manga", json={"project_id": project, "parent_id": manga["id"], "action": "regenerate"})
+    assert replay.status_code == 202, replay.text
+    with Session() as db:
+        config = db.get(Generation, replay.json()["id"]).submitted_config
+        assert config["image"] == hana["image_url"]
+        assert config["additional_images"] == [ren["image_url"]]
+        assert "Short black hair" in config["prompt"]
+        assert "Long brown hair" not in config["prompt"]
+    # Editing an original text-only snapshot keeps the original reference usage.
+    edit = client.post("/api/generations/manga", json={"project_id": project, "parent_id": fallback["id"], "action": "edit_prompt", "user_prompt": "A new shrine"})
+    assert edit.status_code == 202, edit.text
+    assert [c["portrait_used"] for c in edit.json()["characters_used"]] == [False, False]
+    refine = client.post("/api/generations/manga", json={
+        "project_id": project, "parent_id": manga["id"], "action": "refine",
+        "user_prompt": "Add rain", "character_ids": ids[:2],
+    })
+    assert refine.status_code == 202, refine.text
+    with Session() as db:
+        config = db.get(Generation, refine.json()["id"]).submitted_config
+        assert config["image"] == manga["output_url"]
+        assert config["additional_images"] == [ren["image_url"]]
+        assert "Reference 2: Akira. Dark cloak and red scarf" in config["prompt"]
+        assert "Character: Hana. Long brown hair" in config["prompt"]
+
+
+def test_description_cast_does_not_consume_anime_reference_slots(client):
+    project = new_project(client)
+    ids = []
+    for index in range(8):
+        response = client.post(f"/api/projects/{project}/characters", json={"name": f"Traveler {index}", "description": "Green coat"})
+        assert response.status_code == 201, response.text
+        ids.append(response.json()["id"])
+    manga = create_manga(client, project)
+    result = client.post("/api/generations/anime", json={"project_id": project, "source_manga_id": manga["id"], "character_ids": ids})
+    assert result.status_code == 202, result.text
+    with Session() as db:
+        config = db.get(Generation, result.json()["id"]).submitted_config
+        assert config["image"] == manga["output_url"]
+        assert "additional_images" not in config
+        assert "Character: Traveler 7. Green coat" in config["prompt"]

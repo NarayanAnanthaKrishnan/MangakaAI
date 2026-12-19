@@ -1,4 +1,5 @@
-export type Character = {id:string;project_id:string;name:string;description:string;asset_id:string|null;image_url:string|null;source_generation_id:string|null;storage_status:"durable"|"temporary"|"expired"|"unavailable";expires_at:string|null;created_at:string;updated_at:string};
+export type Character = {id:string;project_id:string;name:string;description:string;asset_id:string|null;image_url:string|null;source_generation_id:string|null;storage_status:"description_only"|"durable"|"temporary"|"expired"|"unavailable";expires_at:string|null;created_at:string;updated_at:string};
+export const characterAvailable=(character:Character)=>Boolean(character.image_url||(!character.asset_id&&character.description.trim()));
 export type ModelParams = Record<string,string|boolean>;
 export type Kind = "manga" | "anime";
 export type Mode = "auto" | "custom";
@@ -9,7 +10,7 @@ export type Job = {
   user_prompt: string; selection_mode: Mode; model_id: string | null; architecture: string | null;
   model_params_json: ModelParams; status: "queued"|"in_progress"|"completed"|"failed"|"cancelled";
   output_url: string | null; created_at: string; expired: boolean; submission_pending: boolean;
-  gems_charged: number; error_message: string | null; character_ids_json?:string[]; characters_used?:{id:string;name:string;description:string}[];
+  gems_charged: number; error_message: string | null; character_ids_json?:string[]; characters_used?:{id:string;name:string;description:string;portrait_used?:boolean}[];
 };
 export type Project = {id:string; title:string; created_at:string};
 export type Asset = {asset_id:string; url:string; content_type:string; size:number; expires_at:string};

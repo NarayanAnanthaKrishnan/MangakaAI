@@ -22,9 +22,9 @@ npm run dev
 
 Open http://localhost:3000 and check http://localhost:3000/api/health. The latter passes through Next.js to FastAPI and returns `{"status":"ok"}`. The Python backend also accepts `/health` for direct health probes.
 
-Keep local configuration in the repository root's `.env`. Use `.env.example` for the public template. Phase 1 does not submit generation requests. The health check reports the configured mode and makes no Mage calls.
+Keep local configuration in the repository root's `.env`. Use `.env.example` for the public template. The health check returns service status and makes no Mage calls. Normal application use invokes live Mage; test fixtures are isolated.
 
-## Deploy the scaffold
+## Deploy the studio
 
 Import the private repository as a Vercel Services project from the repository root. The root configuration builds the frontend and backend separately and serves them on one domain. Use live Mage credentials and enforce backend quota limits for previews. Verify the preview root and `/api/health`.
 
@@ -36,7 +36,7 @@ The API supports project and version history, anonymous signed cookies, the mode
 
 ### Database setup
 
-For isolated automated testing, explicitly set `DATABASE_URL=sqlite:///D:/MangakaAI/mangaka.sqlite3` in the backend terminal if .env contains the production database URL. The SQLite database is initialized on startup. For Supabase, install backend requirements including psycopg, set DATABASE_URL to the PostgreSQL transaction pooler URL, and use a separate migration/session pooler connection via MIGRATION_DATABASE_URL if necessary. Supply a strong, stable SESSION_SECRET in deployment. Use separate SQLite test databases and the configured Supabase database for live use.
+For isolated automated testing, set `MANGAKA_TEST_MODE=true` and `DATABASE_URL=sqlite:///D:/MangakaAI/mangaka-test.sqlite3` in the test backend terminal. Do not point tests at the live database. The SQLite database is initialized on startup. For Supabase, install backend requirements including psycopg, set DATABASE_URL to the PostgreSQL transaction pooler URL, and use a separate migration/session pooler connection via MIGRATION_DATABASE_URL if necessary. Supply a strong, stable SESSION_SECRET in deployment. Use separate SQLite test databases and the configured Supabase database for live use.
 
 Apply migrations before deploying the API:
 
@@ -83,21 +83,21 @@ The Playwright configuration starts both services in isolated mock mode. Backend
 
 ## Live-only studio update
 
-The initial Supabase migration is applied. Restart previously running backend processes after changing the environment. Custom now loads the catalog independently of project history, and the composer contains the attachment and mode controls. The catalog exposes a retry action on upstream failure. Paid generation remains blocked by the backend until positive quota values are configured.
+The initial Supabase migration is applied. Restart previously running backend processes after changing the environment. Custom now loads the catalog independently of project history, and the composer contains the attachment and mode controls. The catalog exposes a retry action on upstream failure. Paid generation is protected by per-type session and global quotas and a shared Gem threshold. The development environment now has positive limits configured.
 
 ## Story cast
 
-Cast is optional and appears inside a story after the initial creation or upload. Add a named portrait through the existing signed JPEG/PNG upload flow, or select Save character on a completed manga page and describe the intended person. A full page is retained as the reference; upload a close-up for greater precision. No separate portrait generation or Gem charge is incurred by saving, editing or removing a character.
+Cast is optional and available directly from the welcome composer and inside a story. Create a named character with a written visual description, a JPEG/PNG portrait, or both. Select Save character on a completed manga page and describe the intended person. A full page is retained as the reference; upload a close-up for greater precision. No separate portrait generation or Gem charge is incurred by saving, editing or removing a character.
 
 Cast selections persist locally per story. New creations and refinements use the current selection. Regeneration and Edit original story reuse the stored cast snapshot, including the historical image asset and descriptions. Removing a character only hides it from the active cast. The live catalog supplies compatibility and capacity; Mango 4 allows ten references and Melon Pro seven, with source pages and one-off references counted toward the total. Melon never mixes frame inputs with reference images.
 
-Migration 0002_story_cast adds characters, durable asset storage keys and immutable generation cast metadata. It must be applied before deploying the new API. It has already been applied to the configured development PostgreSQL database. Configure SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and a private SUPABASE_CHARACTER_BUCKET for permanent copies. Without storage credentials, Mage-backed characters are temporary and display their expiration; replace an expired image through the character drawer. Reference attachment adds no separate generation request; actual provider billing is recorded as before.
+Migration 0002_story_cast adds characters, durable asset storage keys and immutable generation cast metadata. It must be applied before deploying the new API. It has already been applied to the configured development PostgreSQL database. Configure SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and a private SUPABASE_CHARACTER_BUCKET for permanent copies. The development environment now has Storage credentials configured. Permanent character copying still needs a live verification; temporary images display their expiration and can be replaced through the drawer. Reference attachment adds no separate generation request; actual provider billing is recorded as before.
 
 ## Native anime sound
 
 New Auto anime requests enable native audio by default (AUTO_VIDEO_GENERATE_AUDIO=true, override on the backend if needed). Melon and Melon Pro use the boolean generate_audio, which Mage documents as false by default. Custom exposes an Audio switch only for video models with a controllable boolean audio output field, using the catalog default and mapping to the provider field. Enabled audio adds natural ambience and effects guidance, without narration. Regeneration preserves the stored config, including legacy silent videos; use Bring to life again to create a new version with sound.
 
-Four previously completed 720p, 10-second Melon Pro jobs omitted generate_audio and each billed exactly 1,050 Gems. The published price is 105 Gems/second at 720p, with no separate audio surcharge listed. The audio-enabled charge is expected to be 1,050 Gems but remains unverified until the next normal live creation. The running application's normalized catalog reported a 147-Gem architecture default, which is a different configuration. Direct raw catalog access from the execution environment failed; the SDK and official documentation confirm the boolean parameter. No separate paid comparison was submitted.
+Verified against stored live billing: four silent 720p, 10-second Melon Pro jobs each cost 1,050 Gems. Two subsequent audio-enabled jobs with the same duration and resolution each cost 1,129 Gems, an observed increase of 79 Gems (about 7.5%). The catalog's 147-Gem architecture default refers to a different configuration. Actual billing remains authoritative; the audio track itself has not been independently inspected. No separate paid comparison was submitted.
 
 ## Browser upload recovery
 
@@ -109,4 +109,27 @@ Verification: 12 backend tests pass, frontend TypeScript checks pass, and a brow
 
 ### Recovering a failed manga registration
 
-The upload registration now persists successful image verification and reuses it for subsequent operations. The latest migration (0003_verified_uploads) has been applied to the configured development database. Direct server-side transfers still validate the original declared file size; trusted CDN read-back may be smaller if it is a valid complete JPEG/PNG, while oversized, invalid, or expired images remain rejected. For the prior file-size-mismatch error, restart the backend and use Recover submission to register the existing uploaded image without transferring it again.
+The upload registration now persists successful image verification and reuses it for subsequent operations. The latest migration (0003_verified_uploads) has been applied to the configured development database. A subsequent live uploaded-manga generation is recorded as completed. Direct server-side transfers still validate the original declared file size; trusted CDN read-back may be smaller if it is a valid complete JPEG/PNG, while oversized, invalid, or expired images remain rejected. For the prior file-size-mismatch error, restart the backend and use Recover submission to register the existing uploaded image without transferring it again.
+
+## Current release checkpoint
+
+The latest pushed product baseline is commit `2e0e585` on `main` (local and origin tracking refs agree). The database is at Alembic head `0003_verified_uploads`, with live manga/anime and direct-upload completion recorded. The most recent verified regression run passed 14 backend tests and frontend type checking. Full browser and production deployment checks remain outstanding.
+
+Optional Cast setup is available in the welcome composer before any manga is generated. Release hardening and deployment verification are pending. Existing Cast, creation, editing, branching, and billing behavior remain supported. See AGENTS.md for the implementation handoff.
+
+### Characters before your first manga
+
+Select **+ Character** in the welcome composer and give it a name plus a visual description, a JPEG or PNG portrait, or both. Saving creates a draft story if needed. The active characters appear beneath the composer and are included in the first manga generation. You can refresh, reopen the draft, toggle characters, or skip Cast entirely. Uploading and saving character references uses no Gems. The next phase is release hardening, including durable media storage and deployed upload verification.
+
+## Appearance and motion
+
+Mangaka AI has two coordinated themes, **Washi & Sumi** (Light) and **Midnight Anime** (Dark). The Appearance control also supports System preference. The theme is resolved before hydration and persisted in localStorage. Original rainy-city manga artwork, screentones and subtle desktop pointer parallax are purely decorative. The artwork is bundled locally in optimized WebP form. The studio uses native CSS transforms and finite sketch/filmstrip loading animations, with reduced-motion and responsive fallbacks. Character editing, generation, media previews and the original creation controls remain available in both themes. The authentic finished example remains deferred.
+
+The presentation uses a local Geist variable font (OFL) and an editorial Georgia heading fallback. There are no new runtime dependencies. The backend suite, frontend typecheck, and seven pre-paint theme preference checks pass. The bundle compiles, but full build and browser visual verification remain pending because of the environment's worker-spawn and offline dependency restrictions.
+
+
+### Optional character portraits
+
+A description-only character is immediately available in the Cast and is included in the first manga prompt when active. Portraits can be added, replaced, or removed later. The backend forwards existing portraits as image references, adds the written traits to the prompt, and counts only used portraits against the model reference limit. Custom models without portrait support use available descriptions after confirmation; portrait-only characters require a compatible model or exclusion. Existing generation snapshots preserve the original details and media usage. Creating or editing these characters consumes no Gems.
+
+Alembic migration `0004_optional_portraits` makes the character image URL nullable and has been applied to the configured development PostgreSQL database. Existing portrait records remain valid. All 17 backend tests and frontend typecheck pass; browser execution remains pending. Restart the Python backend after updating so the new Character API is loaded.

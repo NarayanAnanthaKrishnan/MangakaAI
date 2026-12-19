@@ -22,7 +22,7 @@ from sqlalchemy import select, func, update
 from app.config import MOCK, AUTO, LIMITS, SECRET
 from app.db import Session, Project, Asset, Character, Generation, AdmissionLock, initialize_local, now, uid
 from app.catalog import catalog
-from app.model_router import route
+from app.model_router import route, resolve_model
 from app.prompts import manga_prompt, anime_prompt, with_audio_cue, without_audio_cue
 
 MEDIA = Path(__file__).parent / "media"
@@ -99,7 +99,8 @@ def public_project(project):
 def public_job(job):
     data = {column.name: getattr(job, column.name) for column in Generation.__table__.columns
             if column.name not in {"request_payload", "submitted_config", "idempotency_key", "character_snapshot_json"}}
-    data["characters_used"] = [{k: member[k] for k in ("id", "name", "description")}
+    data["characters_used"] = [{**{k: member[k] for k in ("id", "name", "description")},
+                                "portrait_used": member.get("portrait_used", bool(member.get("asset_id")))}
                                for member in (job.character_snapshot_json or {}).get("members", [])]
     data["expired"] = expired(job.expires_at)
     data["submission_pending"] = job.status == "queued" and not job.mage_request_id
@@ -417,8 +418,8 @@ def owned_character(db, owner, character_id):
 
 
 def public_character(db, character):
-    asset = db.get(Asset, character.asset_id)
-    url, status = None, "expired"
+    asset = db.get(Asset, character.asset_id) if character.asset_id else None
+    url, status = None, "expired" if character.asset_id else "description_only"
     if asset:
         try:
             url = character_image_url(asset)
@@ -470,6 +471,7 @@ class CharacterUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=300)
     asset_id: str | None = None
     source_generation_id: str | None = None
+    remove_portrait: bool = False
 
 
 @app.get("/api/projects/{project_id}/characters")
@@ -484,11 +486,16 @@ def list_characters(project_id: str, request: Request):
 def create_character(project_id: str, data: CharacterCreate, request: Request):
     with Session.begin() as db:
         owned_project(db, request.state.owner, project_id)
-        if not data.name.strip() or (data.source_generation_id and not data.description.strip()):
+        name, description = data.name.strip(), data.description.strip()
+        if not name or (data.source_generation_id and not description):
             raise HTTPException(400, "Enter a name and describe the character if saving from manga.")
-        asset = character_asset(db, request.state.owner, project_id, data.asset_id, data.source_generation_id)
-        character = Character(project_id=project_id, name=data.name.strip(), description=data.description.strip(),
-                              asset_id=asset.id, image_url=asset.url, source_generation_id=data.source_generation_id)
+        if not (description or data.asset_id or data.source_generation_id):
+            raise HTTPException(400, "Describe your character or upload a portrait.")
+        asset = (character_asset(db, request.state.owner, project_id, data.asset_id, data.source_generation_id)
+                 if data.asset_id or data.source_generation_id else None)
+        character = Character(project_id=project_id, name=name, description=description,
+                              asset_id=asset.id if asset else None, image_url=asset.url if asset else None,
+                              source_generation_id=data.source_generation_id)
         db.add(character)
         db.flush()
         return public_character(db, character)
@@ -500,13 +507,25 @@ def update_character(character_id: str, data: CharacterUpdate, request: Request)
         character = owned_character(db, request.state.owner, character_id)
         name = data.name.strip() if data.name is not None else character.name
         description = data.description.strip() if data.description is not None else character.description
-        source = data.source_generation_id if data.asset_id or data.source_generation_id else character.source_generation_id
+        replacing = bool(data.asset_id or data.source_generation_id)
+        if data.remove_portrait and replacing:
+            raise HTTPException(400, "Choose whether to remove or replace the portrait.")
+        source = character.source_generation_id
+        if replacing:
+            source = data.source_generation_id
+        elif data.remove_portrait:
+            source = None
         if not name or (source and not description):
             raise HTTPException(400, "Enter a name and describe the character if saving from manga.")
-        if data.asset_id or data.source_generation_id:
+        if not (description or replacing or (character.asset_id and not data.remove_portrait)):
+            raise HTTPException(400, "Describe your character or upload a portrait.")
+        if replacing:
             asset = character_asset(db, request.state.owner, character.project_id, data.asset_id, data.source_generation_id)
             character.asset_id, character.image_url = asset.id, asset.url
             character.source_generation_id = data.source_generation_id
+        elif data.remove_portrait:
+            # Keep the owned Asset intact for historical generation snapshots.
+            character.asset_id = character.image_url = character.source_generation_id = None
         character.name, character.description, character.updated_at = name, description, now()
         return public_character(db, character)
 
@@ -528,7 +547,7 @@ class UploadedManga(BaseModel):
 @app.post("/api/generations/upload-manga", status_code=201)
 def upload_manga(data: UploadedManga, request: Request):
     with Session.begin() as db:
-        owned_project(db, request.state.owner, data.project_id)
+        project = owned_project(db, request.state.owner, data.project_id)
         key = hashlib.sha256(f"{request.state.owner}:{data.idempotency_key}".encode()).hexdigest()
         db.execute(update(AdmissionLock).where(AdmissionLock.id == 1).values(counter=AdmissionLock.counter+1))
         existing = db.scalar(select(Generation).where(Generation.idempotency_key == key))
@@ -538,6 +557,7 @@ def upload_manga(data: UploadedManga, request: Request):
             return public_job(existing)
         asset = owned_asset(db, request.state.owner, data.asset_id)
         url = check_asset(asset)
+        assign_draft_title(db, project, "Uploaded manga")
         job = Generation(project_id=data.project_id, type="manga", origin="uploaded",
                          action="create", selection_mode="auto", reference_asset_id=asset.id,
                          status="completed", output_url=url, expires_at=asset.expires_at, idempotency_key=key)
@@ -608,7 +628,7 @@ def reserve(db, owner, kind):
         raise HTTPException(429, "The creation budget has been reached for this period.")
 
 
-def character_members(db, data, parent, owner):
+def character_members(db, data, parent, owner, supports_portraits=True):
     if parent and data.action in {"regenerate", "edit_prompt"}:
         members = [dict(m) for m in (parent.character_snapshot_json or {}).get("members", [])]
         if data.character_ids is not None and data.character_ids != [m["id"] for m in members]:
@@ -622,6 +642,19 @@ def character_members(db, data, parent, owner):
             members.append({"id":character.id, "name":character.name, "description":character.description,
                             "asset_id":character.asset_id})
     for member in members:
+        # Older snapshots contain only asset_id and reference positions. New
+        # snapshots also record whether the model actually used the portrait.
+        portrait_used = member.get("portrait_used", bool(member.get("asset_id")))
+        if portrait_used and not supports_portraits:
+            if not member["description"].strip():
+                raise HTTPException(400, "This model can't use character images. Add a description or choose another model.")
+            portrait_used = False
+        member["portrait_used"] = portrait_used
+        if not portrait_used:
+            member.pop("image_url", None)
+            member.pop("field", None)
+            member.pop("index", None)
+            continue
         asset = owned_asset(db, owner, member["asset_id"])
         if not asset.storage_object_key and character_storage() and not expired(asset.expires_at):
             promote_character_asset(asset)
@@ -632,11 +665,16 @@ def character_members(db, data, parent, owner):
 def cast_suffix(members, base_count):
     if not members:
         return ""
-    lines = ["Maintain these characters' faces, hair, outfits and distinguishing details using their corresponding reference images. Include them where the story calls for them."]
-    for index, member in enumerate(members, base_count+1):
+    lines = ["Maintain the following characters' faces, hair, outfits and distinguishing details. Follow their visual descriptions and match labeled portraits where supplied. Include them where the story calls for them."]
+    reference_number = base_count
+    for member in members:
         name = member["name"].replace("@", "")
         description = member["description"].replace("@", "")
-        lines.append(f"Reference {index}: {name}. {description}")
+        if member["portrait_used"]:
+            reference_number += 1
+            lines.append(f"Reference {reference_number}: {name}. {description}")
+        else:
+            lines.append(f"Character: {name}. {description}")
     return "\n\n" + "\n".join(lines)
 
 
@@ -668,7 +706,6 @@ def prepare(db, data, kind, owner):
         reference_id = parent.reference_asset_id
     reference = check_asset(owned_asset(db, owner, reference_id)) if reference_id else None
     instruction = data.user_prompt.strip()
-    members = character_members(db, data, parent, owner)
     if parent and data.action == "regenerate":
         if parent.origin == "uploaded":
             raise HTTPException(422, "Refine the uploaded page or create a new manga.")
@@ -676,7 +713,10 @@ def prepare(db, data, kind, owner):
         config = copy.deepcopy(parent.submitted_config)
         config.pop("seed", None)
         snapshot = parent.character_snapshot_json or {}
+        members = character_members(db, data, parent, owner)
         for old, fresh in zip(snapshot.get("members", []), members):
+            if not fresh["portrait_used"]:
+                continue
             field, index = old["field"], old["index"]
             if index is None:
                 config[field] = fresh["image_url"]
@@ -703,6 +743,9 @@ def prepare(db, data, kind, owner):
             original_parent = None
     else:
         original_parent = parent if data.action == "refine" else None
+    model = resolve_model(kind, data.selection_mode, data.architecture, data.model_id)
+    members = character_members(db, data, parent, owner, model["supports_reference_images"])
+    portrait_members = [member for member in members if member["portrait_used"]]
     # Editing an earlier refinement reuses that refinement's original source, not its output.
     if kind == "manga":
         image = original_parent.output_url if original_parent else None
@@ -716,18 +759,17 @@ def prepare(db, data, kind, owner):
         else:
             instruction_for_model = instruction
         prompt = anime_prompt(instruction_for_model, source.origin == "uploaded")
-    architecture, model_id, config = route(kind, data.selection_mode, data.architecture, data.model_id, data.model_params, prompt, image, video, reference, [m["image_url"] for m in members])
+    architecture, model_id, config = route(kind, data.selection_mode, data.architecture, data.model_id, data.model_params, prompt, image, video, reference, [m["image_url"] for m in portrait_members])
     if video and any(value == video or value == [video] for key, value in config.items() if key != "prompt"):
         config["prompt"] = anime_prompt(instruction, editing=True)
-    model = next(m for m in catalog.get() if m["architecture"] == architecture and m["model_id"] == model_id)
     if kind == "anime":
         config["prompt"] = with_audio_cue(config["prompt"], any(config.get(key) is True for key in ("generate_audio", "audio")))
     suffix = ""
     if members:
         primary, additional = model["reference_field"], model["additional_reference_field"]
         positions = ([(primary, None)] if primary in config else []) + [(additional, i) for i in range(len(config.get(additional, [])))]
-        base_count = len(positions) - len(members)
-        for member, (field, index) in zip(members, positions[base_count:]):
+        base_count = len(positions) - len(portrait_members)
+        for member, (field, index) in zip(portrait_members, positions[base_count:]):
             member.update(field=field, index=index)
         suffix = cast_suffix(members, base_count)
         config["prompt"] += suffix
@@ -789,6 +831,13 @@ def submit(job_id):
         return public_job(job)
 
 
+def assign_draft_title(db, project, title):
+    if project.title == "Untitled story" and not db.scalar(
+        select(Generation.id).where(Generation.project_id == project.id).limit(1)
+    ):
+        project.title = title.strip()[:80] or "Untitled story"
+
+
 def create_generation(data, request, kind):
     owner = request.state.owner
     payload = data.model_dump(mode="json")
@@ -806,6 +855,8 @@ def create_generation(data, request, kind):
         else:
             reserve(db, owner, kind)
             instruction, architecture, model_id, config, ref, source, mode, cast = prepare(db, data, kind, owner)
+            if kind == "manga":
+                assign_draft_title(db, owned_project(db, owner, data.project_id), instruction)
             job = Generation(project_id=data.project_id, parent_id=data.parent_id, source_manga_id=source.id if source else None,
                              reference_asset_id=ref, type=kind, action=data.action, selection_mode=mode, user_prompt=instruction,
                              model_prompt=config["prompt"], architecture=architecture, model_id=model_id,

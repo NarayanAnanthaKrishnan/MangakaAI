@@ -48,7 +48,7 @@ class Character(Base):
     name: Mapped[str] = mapped_column(String(80))
     description: Mapped[str] = mapped_column(Text, default="")
     asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id"))
-    image_url: Mapped[str] = mapped_column(Text)
+    image_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_generation_id: Mapped[str | None] = mapped_column(ForeignKey("generations.id"))
     created_at: Mapped[str] = mapped_column(String(40), default=now)
     updated_at: Mapped[str] = mapped_column(String(40), default=now)

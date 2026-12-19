@@ -4,13 +4,21 @@ from jsonschema import Draft202012Validator
 from .catalog import catalog
 from .config import AUTO
 
-def route(kind, mode, architecture, model_id, params, prompt, image=None, video=None, reference=None, character_images=None):
+def resolve_model(kind, mode, architecture, model_id):
     if mode == "auto":
         default = AUTO[kind]
-        architecture, model_id, params = default["architecture"], default["model_id"], default["params"]
+        architecture, model_id = default["architecture"], default["model_id"]
     model = next((m for m in catalog.get() if m["architecture"] == architecture and m["model_id"] == model_id), None)
     if not model or model["type"] != ("image" if kind == "manga" else "video"):
         raise HTTPException(422, "Choose a compatible model.")
+    return model
+
+
+def route(kind, mode, architecture, model_id, params, prompt, image=None, video=None, reference=None, character_images=None):
+    model = resolve_model(kind, mode, architecture, model_id)
+    architecture, model_id = model["architecture"], model["model_id"]
+    if mode == "auto":
+        params = AUTO[kind]["params"]
     config = {"prompt": prompt}
     if model["has_model_id"]:
         config["model_id"] = model_id

@@ -2,16 +2,18 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
-import { active, api, submissionRejected, pendingSubmissionRejected, label, post, read, remove, save, uploadImage } from "../lib/studio";
+import { active, api, characterAvailable, submissionRejected, pendingSubmissionRejected, label, post, read, remove, save, uploadImage } from "../lib/studio";
 import type { Action, Asset, Catalog, Character, Job, Kind, Mode, Model, ModelParams, Pending, Project } from "../lib/studio";
 
 import { CastStrip, CharacterDrawer } from "../components/Cast";
 import type { CastEditor } from "../components/Cast";
+import { ThemeControl } from "../components/ThemeControl";
+import { MangaAtmosphere, MangaSheet, MangaLoadingArt, AnimeLoadingArt } from "../components/StudioEffects";
 
 const styles = [["shonen","Shonen action"],["cozy","Cozy slice of life"],["seinen","Dark seinen"],["classic","Classic B&W"]];
 const examples = ["A cat watching rain from a cozy window at night","A young swordswoman discovers a hidden forest shrine","Two friends share ramen beneath city lanterns"];
 const DRAFT = "mangaka-draft";
-type Draft = {prompt:string;style:string;reference:Asset|null;pendingAsset?:string};
+type Draft = {prompt:string;style:string;reference:Asset|null;pendingAsset?:string;mode?:Mode;choices?:Record<Kind,Selection>};
 type Selection = {model:string;params:ModelParams};
 const emptyDraft:Draft = {prompt:"",style:"",reference:null};
 const emptySelection:Selection = {model:"",params:{}};
@@ -26,19 +28,25 @@ const savedParams=(params:ModelParams):ModelParams=>{
 const keyFor=(m:Model)=>m.architecture+"/"+m.model_id;
 const errorText=(e:unknown)=>e instanceof Error?e.message:"Something went wrong. Try again.";
 
-function Stage({job,onStop}:{job:Job;onStop:()=>void}){
+function Stage({job,onStop,sourceUrl}:{job:Job;onStop:()=>void;sourceUrl?:string}){
   const [seconds,setSeconds]=useState(0);
   useEffect(()=>{const tick=()=>setSeconds(Math.max(0,Math.floor((Date.now()-Date.parse(job.created_at))/1000)));tick();const id=setInterval(tick,1000);return()=>clearInterval(id);},[job.created_at]);
-  const message=job.submission_pending?"Saving your creation…":job.status==="queued"?"Getting your creation ready…":job.type==="manga"?"Drawing your manga…":seconds<30?"Reading your panels…":seconds<180?"Sketching motion and scenes…":seconds<600?"Bringing the animation together…":"Taking a little longer than usual…";
-  return <div className="waiting" role="status"><div className="ink-loader"><i/><i/><i/><i/></div><h3>{message}</h3><span className="timer">{Math.floor(seconds/60)}:{String(seconds%60).padStart(2,"0")} elapsed</span><p>{job.type==="anime"?"Usually 5–10 minutes. These are approximate stages. You can start another story or refresh anytime.":"Your progress is saved."}</p>{!job.submission_pending&&<button className="text-button" onClick={onStop}>Stop creation</button>}</div>;
+  const message=job.submission_pending?"Saving your creation…":job.status==="queued"?"Getting your creation ready…":job.type==="manga"?"Drawing your manga…":seconds<30?"Reading your panels…":seconds<180?"Animating motion and scenes…":seconds<600?"Bringing the final cut together…":"Taking a little longer than usual…";
+  return <div className={"waiting waiting-"+job.type}>
+    <div key={message} className="stage-art">{job.type==="manga"?<MangaLoadingArt/>:<AnimeLoadingArt sourceUrl={sourceUrl}/>}</div>
+    <h3 role="status" aria-live="polite" aria-atomic="true">{message}</h3>
+    <span className="timer">{Math.floor(seconds/60)}:{String(seconds%60).padStart(2,"0")} elapsed</span>
+    <p>{job.type==="anime"?"Usually 5-10 minutes. These are approximate stages. You can start another story or refresh anytime.":"Your progress is saved."}</p>
+    {!job.submission_pending&&<button className="text-button" onClick={onStop}>Stop creation</button>}
+  </div>;
 }
 
-function Preview({job,kind,versions,onSelect,onAction,onAnimate,onStop,onDownload,onZoom,mode,busy,onSaveCharacter}:{job:Job|null;kind:Kind;versions:Job[];onSelect:(j:Job)=>void;onAction:(j:Job,a:Action)=>void;onAnimate:()=>void;onStop:(j:Job)=>void;onDownload:(j:Job)=>void;onZoom:(url:string)=>void;mode:Mode;busy:boolean;onSaveCharacter?:(job:Job)=>void}){
+function Preview({job,kind,versions,onSelect,onAction,onAnimate,onStop,onDownload,onZoom,mode,busy,onSaveCharacter,sourceUrl}:{job:Job|null;kind:Kind;versions:Job[];onSelect:(j:Job)=>void;onAction:(j:Job,a:Action)=>void;onAnimate:()=>void;onStop:(j:Job)=>void;onDownload:(j:Job)=>void;onZoom:(url:string)=>void;mode:Mode;busy:boolean;onSaveCharacter?:(job:Job)=>void;sourceUrl?:string}){
   const index=job?versions.findIndex(x=>x.id===job.id):-1;
-  return <section className="preview-card">
+  return <section className={"preview-card preview-"+kind}>
     <div className="preview-heading"><h2>{kind==="manga"?"Your manga":"Your anime"}</h2>{job&&<span className="version-tag">Version {index+1}</span>}</div>
     <div className={"media-frame "+kind}>
-      {!job?<div className="empty-media"><span>{kind==="manga"?"▤":"▷"}</span><p>{kind==="manga"?"Your manga will appear here":"Bring your manga to life"}</p></div>:active(job)?<Stage job={job} onStop={()=>onStop(job)}/>:job.expired?<div className="empty-media"><p>This creation has expired.</p><small>Upload or create a new version.</small></div>:job.status!=="completed"||!job.output_url?<div className="empty-media"><p>{job.status==="cancelled"?"Creation stopped":job.error_message||"This creation could not finish."}</p></div>:kind==="manga"?<button className="image-zoom" onClick={()=>onZoom(job.output_url!)} aria-label="Enlarge manga"><img src={job.output_url} alt="Created manga page"/></button>:<video src={job.output_url} controls playsInline preload="metadata" aria-label="Anime preview"/>}
+      {!job?<div className="empty-media"><span>{kind==="manga"?"▤":"▷"}</span><p>{kind==="manga"?"Your manga will appear here":"Bring your manga to life"}</p></div>:active(job)?<Stage job={job} onStop={()=>onStop(job)} sourceUrl={sourceUrl}/>:job.expired?<div className="empty-media"><p>This creation has expired.</p><small>Upload or create a new version.</small></div>:job.status!=="completed"||!job.output_url?<div className="empty-media"><p>{job.status==="cancelled"?"Creation stopped":job.error_message||"This creation could not finish."}</p></div>:kind==="manga"?<button className="image-zoom" onClick={()=>onZoom(job.output_url!)} aria-label="Enlarge manga"><MangaSheet key={job.id} url={job.output_url}/></button>:<video src={job.output_url} controls playsInline preload="metadata" aria-label="Anime preview"/>}
     </div>
     {job&&<><div className="version-nav"><button disabled={index<1} onClick={()=>onSelect(versions[index-1])} aria-label={"Previous "+kind+" version"}>‹</button><span>{index+1} / {versions.length}</span><button disabled={index<0||index===versions.length-1} onClick={()=>onSelect(versions[index+1])} aria-label={"Next "+kind+" version"}>›</button>{job.status==="completed"&&job.model_id&&<details className="model-info"><summary title="Creation details">ⓘ</summary><span>{job.selection_mode==="auto"?"Created automatically with ":"Created with "}{label(job.model_id)}{mode==="custom"&&" · "+job.gems_charged+" Gems"}{Boolean(job.characters_used?.length)&&<small className="cast-history">Cast: {job.characters_used?.map(c=>c.name).join(", ")}</small>}</span></details>}</div>
     {job.status==="completed"&&!job.expired&&<div className="preview-actions"><button className="small-btn" disabled={busy} onClick={()=>onAction(job,"refine")}>Refine</button>{job.origin!=="uploaded"&&<><button className="small-btn" disabled={busy} onClick={()=>onAction(job,"edit_prompt")}>Edit original story</button><button className="small-btn" disabled={busy} onClick={()=>onAction(job,"regenerate")}>Try another take</button></>}{kind==="manga"&&onSaveCharacter&&<button className="small-btn" onClick={()=>onSaveCharacter(job)}>Save character</button>}<button className="small-btn" onClick={()=>onDownload(job)}>↓ Download {kind==="manga"?"image":"MP4"}</button></div>}
@@ -61,25 +69,27 @@ export default function Studio(){
   const [catalogLoading,setCatalogLoading]=useState(true),[catalogError,setCatalogError]=useState("");
   const referenceInput=useRef<HTMLInputElement>(null),mangaInput=useRef<HTMLInputElement>(null),composer=useRef<HTMLTextAreaElement>(null);
   const busyRef=useRef(false),projectRef=useRef<string|null>(null),jobsRef=useRef<Job[]>([]),pollRef=useRef<Record<string,number>>({}),polling=useRef(false);
+  const creatingProject=useRef<Promise<string>|null>(null),castLoadVersion=useRef(0);
   const draftKey=project?"mangaka-draft-"+project.id:DRAFT;
   const mangaVersions=jobs.filter(j=>j.project_id===project?.id&&j.type==="manga");
   const manga=mangaVersions.find(j=>j.id===mangaId)||mangaVersions.at(-1)||null;
   const animeVersions=jobs.filter(j=>j.project_id===project?.id&&j.type==="anime"&&j.source_manga_id===manga?.id);
   const anime=animeVersions.find(j=>j.id===animeId)||animeVersions.at(-1)||null;
   const scoped=jobs.filter(j=>j.project_id===project?.id);
+  const workspace=Boolean(project&&scoped.length);
   const working=scoped.some(active);
   const locked=busy||uploading||working;
   const merge=useCallback((incoming:Job[])=>setJobs(old=>{const map=new Map(old.map(j=>[j.id,j]));for(const j of incoming)map.set(j.id,j);return [...map.values()].sort((a,b)=>a.created_at.localeCompare(b.created_at)||a.id.localeCompare(b.id));}),[]);
   useEffect(()=>{jobsRef.current=jobs;},[jobs]);
   const chooseJob=(job:Job)=>{if(job.type==="manga"){setMangaId(job.id);setAnimeId(null);}else{setMangaId(job.source_manga_id);setAnimeId(job.id);}if(projectRef.current)save("mangaka-selection-"+projectRef.current,{manga:job.type==="manga"?job.id:job.source_manga_id,anime:job.type==="anime"?job.id:null});};
   const restoreDraft=async(id:string|null)=>{
-    const stored=read<Draft>(id?"mangaka-draft-"+id:DRAFT,emptyDraft);setDraft(stored);
+    const stored=read<Draft>(id?"mangaka-draft-"+id:DRAFT,emptyDraft);setDraft(stored);setMode(stored.mode||"auto");setChoices(stored.choices||{manga:emptySelection,anime:emptySelection});
     const assetId=stored.pendingAsset||stored.reference?.asset_id;
-    if(assetId){try{const asset=await api<Asset>("/assets/"+assetId);setDraft(old=>({...old,reference:asset,pendingAsset:undefined}));}catch{setDraft(old=>({...old,reference:null,pendingAsset:undefined}));setNotice("Please attach your reference again. Your story is saved.");}}
+    if(assetId){try{const asset=await api<Asset>("/assets/"+assetId);if(projectRef.current!==id)return;setDraft(old=>({...old,reference:asset,pendingAsset:undefined}));}catch{if(projectRef.current!==id)return;setDraft(old=>({...old,reference:null,pendingAsset:undefined}));setNotice("Please attach your reference again. Your story is saved.");}}
   };
   const openProject=async(id:string)=>{
     const data=await api<{project:Project;generations:Job[]}>("/projects/"+id);
-    projectRef.current=id;setProject(data.project);merge(data.generations);setTarget(null);setAction("create");setKind("manga");setMode("auto");setChoices({manga:emptySelection,anime:emptySelection});
+    if(projectRef.current!==id){resetCast();setCastLoading(true);}projectRef.current=id;setProject(data.project);merge(data.generations);setTarget(null);setAction("create");setKind("manga");setMode("auto");setChoices({manga:emptySelection,anime:emptySelection});
     const selected=read<{manga:string|null;anime:string|null}>("mangaka-selection-"+id,{manga:null,anime:null});setMangaId(selected.manga);setAnimeId(selected.anime);
     await restoreDraft(id);window.history.replaceState(null,"","?story="+encodeURIComponent(id));setHistory(false);
   };
@@ -98,14 +108,14 @@ export default function Studio(){
         if(id&&list.status==="fulfilled"&&list.value.projects.some(p=>p.id===id))await openProject(id);else await restoreDraft(null);
         void modelsPromise;
         const pending=read<Pending|null>("mangaka-pending",null);
-        if(pending){try{const j=await post<Job>(pending.path,pending.payload);remove("mangaka-pending");merge([j]);if(projectRef.current===j.project_id)chooseJob(j);}catch(e){if(pendingSubmissionRejected(e,pending)){remove("mangaka-pending");setError(errorText(e));}else if(pending.path==="/generations/upload-manga"){setError("Your image is uploaded. Use Recover submission to finish saving it.");}else setNotice("A submission could not be confirmed. Reopen the story to check its progress.");}}
+        if(pending){try{const j=await post<Job>(pending.path,pending.payload);remove("mangaka-pending");merge([j]);if(projectRef.current===j.project_id)chooseJob(j);void refreshProjectTitle(j.project_id);}catch(e){if(pendingSubmissionRejected(e,pending)){remove("mangaka-pending");setError(errorText(e));}else if(pending.path==="/generations/upload-manga"){setError("Your image is uploaded. Use Recover submission to finish saving it.");}else setNotice("A submission could not be confirmed. Reopen the story to check its progress.");}}
       }catch(e){setError(errorText(e));setCatalogLoading(false);setCatalogError("Could not connect to the backend.");}finally{if(alive)setReady(true);}
     }
     void boot();return()=>{alive=false;};
     // Bootstrap establishes the anonymous session before parallel requests.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[merge]);
-  useEffect(()=>{if(ready)save(draftKey,draft);},[draft,draftKey,ready]);
+  useEffect(()=>{if(ready)save(draftKey,{...draft,mode,choices});},[draft,draftKey,ready,mode,choices]);
   useEffect(()=>{
     if(!ready)return;
     const check=async()=>{
@@ -120,19 +130,55 @@ export default function Studio(){
     const timer=setInterval(()=>void check(),1000);document.addEventListener("visibilitychange",visible);void check();
     return()=>{clearInterval(timer);document.removeEventListener("visibilitychange",visible);};
   },[ready,merge]);
-  const newStory=()=>{projectRef.current=null;setProject(null);setMangaId(null);setAnimeId(null);setTarget(null);setKind("manga");setAction("create");setMode("auto");setChoices({manga:emptySelection,anime:emptySelection});setDraft(read(DRAFT,emptyDraft));setHistory(false);window.history.replaceState(null,"","/");setError("");};
-  const ensureProject=async()=>{if(projectRef.current)return projectRef.current;const p=await post<Project>("/projects",{title:draft.prompt.trim().slice(0,80)||"Uploaded manga"});projectRef.current=p.id;setProject(p);setProjects(old=>[p,...old]);save("mangaka-draft-"+p.id,draft);remove(DRAFT);window.history.replaceState(null,"","?story="+p.id);return p.id;};
+  const resetCast=()=>{castLoadVersion.current++;setCastEditor(null);setCast(null);setCastError("");setCastLoading(false);};
+  const newStory=()=>{if(busyRef.current||uploading||creatingProject.current)return;resetCast();projectRef.current=null;setProject(null);setMangaId(null);setAnimeId(null);setTarget(null);setKind("manga");setAction("create");setMode("auto");setChoices({manga:emptySelection,anime:emptySelection});const stored=read<Draft>(DRAFT,emptyDraft);setDraft(stored);setMode(stored.mode||"auto");setChoices(stored.choices||{manga:emptySelection,anime:emptySelection});setHistory(false);window.history.replaceState(null,"","/");setError("");};
+  const ensureProject=async(direct=false)=>{
+    if(projectRef.current)return projectRef.current;
+    if(!creatingProject.current){
+      creatingProject.current=(async()=>{
+        const p=await post<Project>("/projects",{title:draft.prompt.trim().slice(0,80)||(direct?"Uploaded manga":"Untitled story")});
+        projectRef.current=p.id;setProject(p);setProjects(old=>[p,...old]);
+        save("mangaka-draft-"+p.id,{...draft,mode,choices});remove(DRAFT);
+        window.history.replaceState(null,"","?story="+p.id);
+        return p.id;
+      })();
+    }
+    try{return await creatingProject.current;}finally{creatingProject.current=null;}
+  };
+  const refreshProjectTitle=async(id:string)=>{
+    try{
+      const {project:updated}=await api<{project:Project}>("/projects/"+id);
+      setProjects(old=>old.map(p=>p.id===id?updated:p));
+      if(projectRef.current===id)setProject(updated);
+    }catch{/* The title is restored on reload. */}
+  };
   const currentCast=cast?.projectId===project?.id?cast:null;
   const activeCast=currentCast?.activeIds||[];
   const loadCast=useCallback(async(id:string)=>{
+    const version=++castLoadVersion.current;
+    const current=()=>projectRef.current===id&&castLoadVersion.current===version;
     setCastLoading(true);setCastError("");
-    try{const result=await api<{characters:Character[]}>("/projects/"+id+"/characters");if(projectRef.current!==id)return;const remembered=read<string[]>("mangaka-cast-"+id,result.characters.filter(c=>c.image_url).map(c=>c.id));setCast({projectId:id,characters:result.characters,activeIds:remembered.filter(cid=>result.characters.some(c=>c.id===cid))});}
-    catch(e){if(projectRef.current===id)setCastError(errorText(e));}finally{if(projectRef.current===id)setCastLoading(false);}
+    try{const result=await api<{characters:Character[]}>("/projects/"+id+"/characters");if(!current())return;const remembered=read<string[]>("mangaka-cast-"+id,result.characters.filter(characterAvailable).map(c=>c.id));setCast({projectId:id,characters:result.characters,activeIds:remembered.filter(cid=>result.characters.some(c=>c.id===cid))});}
+    catch(e){if(current())setCastError(errorText(e));}finally{if(current())setCastLoading(false);}
   },[]);
-  useEffect(()=>{setCastEditor(null);setCast(null);setCastError("");if(project?.id)void loadCast(project.id);},[project?.id,loadCast]);
+  useEffect(()=>{if(project?.id)void loadCast(project.id);},[project?.id,loadCast]);
   const updateCast=(next:Character[],ids:string[])=>{if(!project)return;setCast({projectId:project.id,characters:next,activeIds:ids});save("mangaka-cast-"+project.id,ids);};
   const toggleCast=(id:string)=>{if(!currentCast)return;updateCast(currentCast.characters,activeCast.includes(id)?activeCast.filter(x=>x!==id):[...activeCast,id]);};
-  const saveCharacter=(character:Character)=>{if(character.project_id!==projectRef.current)return;const existing=currentCast?.characters||[];const wasSaved=existing.some(c=>c.id===character.id);updateCast(wasSaved?existing.map(c=>c.id===character.id?character:c):[...existing,character],wasSaved?activeCast:[...activeCast,character.id]);setCastEditor(null);setNotice(character.storage_status==="temporary"?"Character saved temporarily. You can replace its image before it expires.":"Character saved.");};
+  const saveCharacter=(character:Character)=>{
+    const id=character.project_id;
+    if(id!==projectRef.current)return;
+    const remembered=read<string[]>("mangaka-cast-"+id,activeCast);
+    const ids=castEditor?.character?remembered:[...new Set([...remembered,character.id])];
+    save("mangaka-cast-"+id,ids);
+    setCast(old=>{
+      const existing=old?.projectId===id?old.characters:[];
+      const characters=existing.some(c=>c.id===character.id)?existing.map(c=>c.id===character.id?character:c):[...existing,character];
+      return {projectId:id,characters,activeIds:ids};
+    });
+    setCastEditor(null);
+    void loadCast(id);
+    setNotice(character.storage_status==="temporary"?"Character saved temporarily. You can replace its image before it expires.":"Character saved.");
+  };
   const removeCharacter=async(c:Character)=>{if(!window.confirm("Remove "+c.name+" from this story's cast? Previous versions will remain saved."))return;try{const response=await fetch("/api/characters/"+c.id,{method:"DELETE",credentials:"same-origin"});if(!response.ok)throw new Error("Could not remove character.");if(projectRef.current===c.project_id&&currentCast)updateCast(currentCast.characters.filter(x=>x.id!==c.id),activeCast.filter(x=>x!==c.id));}catch(e){setError(errorText(e));}};
   const compatible=(m:Model,k:Kind)=>k==="manga"?m.type==="image"&&(!(draft.reference||action==="refine"||action==="edit_prompt"&&target?.action==="refine")||m.supports_image_edit):m.type==="video"&&(m.supports_image_to_video||((action==="refine"||action==="edit_prompt"&&target?.action==="refine")&&m.supports_video_edit));
   const chosen=(k:Kind)=>catalog?.models.find(m=>keyFor(m)===choices[k].model);
@@ -140,7 +186,12 @@ export default function Studio(){
   const reloadCatalog=async()=>{setCatalogLoading(true);setCatalogError("");try{setCatalog(await api<Catalog>("/models"));}catch(e){setCatalogError(errorText(e));}finally{setCatalogLoading(false);}};
   useEffect(()=>{if(mode!=="custom"||!catalog)return;setChoices(old=>{const next={...old};for(const k of ["manga","anime"] as Kind[]){if(!old[k].model){const a=catalog.auto[k];const m=catalog.models.find(x=>x.architecture===a.architecture&&x.model_id===a.model_id);if(m)next[k]={model:keyFor(m),params:modelDefaults(m)};}}return next;});},[mode,catalog]);
   const switchMode=(value:Mode)=>{setMode(value);setAdvanced(value==="custom");if(value==="custom"&&!catalog&&!catalogLoading)void reloadCatalog();if(value==="custom"&&catalog){for(const k of ["manga","anime"] as Kind[]){if(!chosen(k)){const a=catalog.auto[k];const m=catalog.models.find(x=>x.architecture===a.architecture&&x.model_id===a.model_id&&compatible(x,k));if(m)pick(k,m);}}}};
-  const castNote=action!=="edit_prompt"&&mode==="custom"&&activeCast.length>0&&chosen(kind)&&!chosen(kind)?.supports_reference_images?"This model can't use character images. Choose another model or continue without characters.":"";
+  const portraitCast=action==="edit_prompt"?(target?.characters_used||[]).filter(c=>c.portrait_used!==false):
+    (currentCast?.characters||[]).filter(c=>activeCast.includes(c.id)&&c.asset_id);
+  const castNote=mode==="custom"&&portraitCast.length>0&&chosen(kind)&&!chosen(kind)?.supports_reference_images?
+    (portraitCast.some(c=>!c.description.trim())
+      ?"This model uses written descriptions. Characters with only portraits need a different model or a written description."
+      :"This model will use the written character descriptions without their portraits."):"";
   const run=async(k:Kind,act:Action,parent:Job|null=null)=>{
     if(busyRef.current||uploading||working)return;
     const instruction=draft.prompt.trim();
@@ -151,16 +202,29 @@ export default function Studio(){
     if(act==="create"||act==="refine"){
       if(projectRef.current&&castLoading){setError("Your cast is loading. Try again shortly.");return;}
       if(projectRef.current&&castError){if(!window.confirm("Your cast could not be loaded. Continue without characters?"))return;selectedIds=[];}
-      if(selectedIds.some(id=>!currentCast?.characters.find(c=>c.id===id)?.image_url)){setError("A selected character image expired or is unavailable. Replace it or turn it off.");return;}
-      if(mode==="custom"&&selectedIds.length&&model&&!model.supports_reference_images){
-        if(!window.confirm("This model can't use character images. Continue without characters?"))return;
-        selectedIds=[];
+      const selectedCharacters=(currentCast?.characters||[]).filter(c=>selectedIds.includes(c.id));
+      const usePortraits=mode==="auto"||Boolean(model?.supports_reference_images);
+      const selectedPortraits=selectedCharacters.filter(c=>c.asset_id);
+      if(!usePortraits&&selectedPortraits.length){
+        const portraitOnly=selectedPortraits.filter(c=>!c.description.trim());
+        const message=portraitOnly.length
+          ?"This model uses written descriptions. Characters with only portraits will be left out. Continue?"
+          :"This model will use your character descriptions without their portraits. Continue?";
+        if(!window.confirm(message))return;
+        selectedIds=selectedIds.filter(id=>!portraitOnly.some(c=>c.id===id));
       }
+      if(selectedCharacters.some(c=>selectedIds.includes(c.id)&&(usePortraits?!characterAvailable(c):!c.description.trim()))){setError("A selected character is unavailable. Replace or remove its portrait, add a description, or turn it off.");return;}
       const base=k==="manga"?Number(act==="refine")+Number(Boolean(draft.reference)):Number(!(act==="refine"&&mode==="custom"&&model?.supports_video_edit));
       const autoModel=catalog?.models.find(m=>m.architecture===catalog.auto[k].architecture&&m.model_id===catalog.auto[k].model_id);
       const effective=mode==="auto"?autoModel:model;
       const capacity=effective?(effective.supports_reference_images?(effective.supports_additional_references?effective.max_references:1):0):(mode==="auto"?(k==="manga"?10:7):0);
-      if(selectedIds.length&&capacity!==undefined&&selectedIds.length+base>capacity){setError("You can include up to "+Math.max(0,capacity-base)+" characters at a time for this creation.");return;}
+      const portraitCount=usePortraits?selectedPortraits.length:0;
+      if(portraitCount&&capacity!==undefined&&portraitCount+base>capacity){setError("You can include up to "+Math.max(0,capacity-base)+" character portraits at a time for this creation.");return;}
+    }
+    if(act==="edit_prompt"&&mode==="custom"&&model&&!model.supports_reference_images){
+      const originalPortraits=(parent?.characters_used||[]).filter(c=>c.portrait_used!==false);
+      if(originalPortraits.some(c=>!c.description.trim())){setError("An original character has only a portrait. Choose a model that supports character images.");return;}
+      if(originalPortraits.length&&!window.confirm("This model will use the original character descriptions without their portraits. Continue?"))return;
     }
     busyRef.current=true;setBusy(true);setError("");setNotice("");
     try{
@@ -174,17 +238,17 @@ export default function Studio(){
       if(k==="manga"&&draft.style)payload.style=draft.style;
       if(mode==="custom"&&model&&act!=="regenerate"){payload.architecture=model.architecture;payload.model_id=model.model_id;payload.model_params=Object.fromEntries(Object.entries(choices[k].params).filter(([,v])=>v!==""));}
       const path="/generations/"+k;save("mangaka-pending",{path,payload});
-      const j=await post<Job>(path,payload);remove("mangaka-pending");merge([j]);chooseJob(j);setTarget(null);setAction("create");setDraft(old=>({...old,prompt:""}));setKind("manga");
+      const j=await post<Job>(path,payload);remove("mangaka-pending");merge([j]);chooseJob(j);void refreshProjectTitle(pid);setTarget(null);setAction("create");setDraft(old=>({...old,prompt:""}));setKind("manga");
     }catch(e){if(submissionRejected(e))remove("mangaka-pending");setError(errorText(e));}finally{busyRef.current=false;setBusy(false);}
   };
-  const recover=async()=>{const p=read<Pending|null>("mangaka-pending",null);if(!p)return;setBusy(true);try{const j=await post<Job>(p.path,p.payload);remove("mangaka-pending");merge([j]);chooseJob(j);setError("");}catch(e){if(pendingSubmissionRejected(e,p))remove("mangaka-pending");setError(errorText(e));}finally{setBusy(false);}};
+  const recover=async()=>{const p=read<Pending|null>("mangaka-pending",null);if(!p)return;setBusy(true);try{const j=await post<Job>(p.path,p.payload);remove("mangaka-pending");merge([j]);if(projectRef.current===j.project_id)chooseJob(j);void refreshProjectTitle(j.project_id);setError("");}catch(e){if(pendingSubmissionRejected(e,p))remove("mangaka-pending");setError(errorText(e));}finally{setBusy(false);}};
   const upload=async(file:File,direct:boolean)=>{
-    if(uploading||busyRef.current)return;if(!["image/jpeg","image/png"].includes(file.type)||file.size>100*1024*1024){setError("Choose a JPEG or PNG image up to 100 MB.");return;}
+    if(uploading||busyRef.current||castEditor)return;if(!["image/jpeg","image/png"].includes(file.type)||file.size>100*1024*1024){setError("Choose a JPEG or PNG image up to 100 MB.");return;}
     setUploading(true);setError("");
     try{
-      const asset=await uploadImage(file,ticket=>{if(!direct){const next={...draft,pendingAsset:ticket.asset_id};setDraft(next);save(draftKey,next);}});
-      if(direct){const pid=await ensureProject();const path="/generations/upload-manga",payload={project_id:pid,asset_id:asset.asset_id,idempotency_key:crypto.randomUUID()};save("mangaka-pending",{path,payload});const j=await post<Job>(path,payload);remove("mangaka-pending");merge([j]);chooseJob(j);setDraft(emptyDraft);}
-      else{const next={...draft,reference:asset,pendingAsset:undefined};setDraft(next);save(draftKey,next);}
+      const asset=await uploadImage(file,ticket=>{if(!direct){const next={...draft,pendingAsset:ticket.asset_id};setDraft(next);save(draftKey,{...next,mode,choices});}});
+      if(direct){const pid=await ensureProject(true);const path="/generations/upload-manga",payload={project_id:pid,asset_id:asset.asset_id,idempotency_key:crypto.randomUUID()};save("mangaka-pending",{path,payload});const j=await post<Job>(path,payload);remove("mangaka-pending");merge([j]);chooseJob(j);void refreshProjectTitle(pid);setDraft(emptyDraft);}
+      else{const next={...draft,reference:asset,pendingAsset:undefined};setDraft(next);save(draftKey,{...next,mode,choices});}
     }catch(e){setError(errorText(e));}finally{setUploading(false);}
   };
   const fileChange=(event:ChangeEvent<HTMLInputElement>,direct:boolean)=>{const file=event.target.files?.[0];event.target.value="";if(file)void upload(file,direct);};
@@ -209,30 +273,32 @@ export default function Studio(){
     window.addEventListener("keydown",keyboard);
     return()=>{window.removeEventListener("keydown",keyboard);previous?.focus();};
   },[advanced,history,zoom]);
+  const castStrip=<CastStrip characters={currentCast?.characters||[]} activeIds={activeCast} loading={castLoading} error={castError} note={castNote} editingOriginal={action==="edit_prompt"} onToggle={toggleCast} onAdd={()=>setCastEditor({})} onEdit={character=>setCastEditor({character})} onDelete={c=>void removeCharacter(c)} disabled={!ready||busy||uploading} onRetry={()=>{if(projectRef.current)void loadCast(projectRef.current);}}/>;
   const composerBlock=<form className="composer" onSubmit={submit}>
-    {target&&<div className="target-bar"><span>{action==="refine"?"Refining":"Editing"} {kind} · {label(target.model_id)}</span><button type="button" onClick={()=>{setTarget(null);setAction("create");setKind("manga");setDraft(old=>({...old,prompt:""}));}}>×</button></div>}
+    {target&&<div className="target-bar"><span>{action==="refine"?"Refining":"Editing"} {kind} · {label(target.model_id)}</span><button type="button" aria-label="Cancel editing" onClick={()=>{setTarget(null);setAction("create");setKind("manga");setDraft(old=>({...old,prompt:""}));}}>×</button></div>}
     <label className="sr-only" htmlFor="story-prompt">{action==="refine"?"What would you like to change?":action==="edit_prompt"?"Edit the original story":"What story do you want to create?"}</label>
     <textarea ref={composer} id="story-prompt" value={draft.prompt} onChange={e=>setDraft(old=>({...old,prompt:e.target.value}))} placeholder={action==="refine"?"What would you like to change?":action==="edit_prompt"?"Edit the original story":"A cat watching rain from a cozy window…"} maxLength={6000} rows={3}/>
     {draft.reference&&<div className="attachment"><img src={draft.reference.url} alt="Attached reference"/><span>Image reference</span><button type="button" aria-label="Remove reference" onClick={()=>setDraft(old=>({...old,reference:null,pendingAsset:undefined}))}>×</button></div>}
-    <div className="composer-footer"><div className="composer-tools"><button type="button" className="attachment-control" aria-label="Add reference" title="Add reference" disabled={uploading||busy||kind==="anime"||action==="edit_prompt"} onClick={()=>referenceInput.current?.click()}>+</button><div className="composer-mode" role="group" aria-label="Creation mode"><button type="button" aria-pressed={mode==="auto"} className={mode==="auto"?"mode active-mode":"mode"} onClick={()=>switchMode("auto")}>Auto</button><button type="button" aria-pressed={mode==="custom"} className={mode==="custom"?"mode active-mode":"mode"} onClick={()=>switchMode("custom")}>Choose models</button></div></div><button type="submit" className="primary" disabled={!ready||locked||!draft.prompt.trim()}>{uploading?"Uploading…":busy?"Saving…":action==="refine"?"Refine":action==="edit_prompt"?"Create new version":"Create manga"} <span>→</span></button></div>
+    <div className="composer-footer"><div className="composer-tools"><button type="button" className="attachment-control" aria-label="Add reference" title="Add reference" disabled={uploading||busy||kind==="anime"||action==="edit_prompt"} onClick={()=>referenceInput.current?.click()}>+</button>{!workspace&&!project&&<button type="button" className="cast-add" disabled={!ready||locked||castLoading} onClick={()=>setCastEditor({})}>+ Character</button>}<div className="composer-mode" role="group" aria-label="Creation mode"><button type="button" aria-pressed={mode==="auto"} className={mode==="auto"?"mode active-mode":"mode"} onClick={()=>switchMode("auto")}>Auto</button><button type="button" aria-pressed={mode==="custom"} className={mode==="custom"?"mode active-mode":"mode"} onClick={()=>switchMode("custom")}>Choose models</button></div></div><button type="submit" className="primary composer-submit" disabled={!ready||locked||castLoading||!draft.prompt.trim()}>{uploading?"Uploading…":busy?"Saving…":action==="refine"?"Refine":action==="edit_prompt"?"Create new version":"Create manga"} <span>→</span></button></div>
   </form>;
   return <div className="shell">
-    <header className="topbar"><button className="brand" onClick={newStory}><span className="brand-mark">漫</span><span>Mangaka<span className="brand-ai"> AI</span></span></button><nav><button className="text-button" onClick={()=>setHistory(true)}>My stories {projects.length>0&&<small>{projects.length}</small>}</button><button className="outline" onClick={newStory}>＋ New story</button></nav></header>
+    <MangaAtmosphere welcome={!workspace} working={working}/>
+    <header className="topbar"><button className="brand" onClick={newStory}><span className="brand-mark">漫</span><span>Mangaka<span className="brand-ai"> AI</span></span></button><nav aria-label="Studio navigation"><ThemeControl/><button className="text-button" disabled={!ready||busy||uploading} onClick={()=>setHistory(true)}>My stories {projects.length>0&&<small>{projects.length}</small>}</button><button className="outline" disabled={!ready||busy||uploading} onClick={newStory}>＋ New story</button></nav></header>
     <input className="sr-only" ref={referenceInput} type="file" accept="image/jpeg,image/png" onChange={e=>fileChange(e,false)}/><input className="sr-only" ref={mangaInput} type="file" accept="image/jpeg,image/png" onChange={e=>fileChange(e,true)}/>
     {notice&&<div className="toast" role="status">{notice}<button onClick={()=>setNotice("")} aria-label="Dismiss message">×</button></div>}
-    <main className={project?"workspace":"welcome"}>
-      {error&&<div className="error-banner" role="alert">{error}<button onClick={()=>setError("")}>×</button>{read<Pending|null>("mangaka-pending",null)&&<button onClick={()=>void recover()}>Recover submission</button>}</div>}
-      {!project?<><section className="hero" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const file=e.dataTransfer.files[0];if(file)void upload(file,true);}}><div className="eyebrow"><span/> MANGA TO ANIME STUDIO <span/></div><h1>Your story,<br/><em>in motion.</em></h1><p>Turn an idea into manga, then bring it to life as anime.</p>{composerBlock}<div className="chips">{styles.map(([value,name])=><button key={value} className={draft.style===value?"chip selected":"chip"} onClick={()=>setDraft(old=>({...old,style:old.style===value?"":value}))}>{name}</button>)}</div><div className="upload-or"><span/>or<span/></div><button className="upload-link" disabled={uploading||busy} onClick={()=>mangaInput.current?.click()}>↑ Upload your own manga</button><div className="sample-prompts">{examples.map((p,i)=><button key={p} onClick={()=>setDraft(old=>({...old,prompt:p}))}>{["Rainy evening","Forest adventure","Late-night ramen"][i]} ↗</button>)}</div></section>
+    <main className={workspace?"workspace":"welcome"}>
+      {error&&<div className="error-banner" role="alert">{error}<button aria-label="Dismiss error" onClick={()=>setError("")}>×</button>{read<Pending|null>("mangaka-pending",null)&&<button onClick={()=>void recover()}>Recover submission</button>}</div>}
+      {!workspace?<><section className="hero" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const file=e.dataTransfer.files[0];if(file)void upload(file,true);}}><div className="eyebrow"><span/> MANGA TO ANIME STUDIO <span/></div><h1>Your story,<br/><em>in motion.</em></h1><p>Turn an idea into manga, then bring it to life as anime.</p>{composerBlock}{project&&<div className="welcome-cast">{castStrip}</div>}<div className="chips">{styles.map(([value,name])=><button key={value} aria-pressed={draft.style===value} className={draft.style===value?"chip selected":"chip"} onClick={()=>setDraft(old=>({...old,style:old.style===value?"":value}))}>{name}</button>)}</div><div className="upload-or"><span/>or<span/></div><button className="upload-link" disabled={!ready||uploading||busy} onClick={()=>mangaInput.current?.click()}>↑ Upload your own manga</button><div className="sample-prompts">{examples.map((p,i)=><button key={p} onClick={()=>setDraft(old=>({...old,prompt:p}))}>{["Rainy evening","Forest adventure","Late-night ramen"][i]} ↗</button>)}</div></section>
       </>:<>
-      <div className="workspace-title"><div><span className="eyebrow">YOUR STUDIO</span><h1>{project.title}</h1></div><button className="outline" disabled={uploading||busy||working} onClick={()=>mangaInput.current?.click()}>↑ Upload manga</button></div>
-      <CastStrip characters={currentCast?.characters||[]} activeIds={activeCast} loading={castLoading} error={castError} note={castNote} editingOriginal={action==="edit_prompt"} onToggle={toggleCast} onAdd={()=>setCastEditor({})} onEdit={character=>setCastEditor({character})} onDelete={c=>void removeCharacter(c)} onRetry={()=>void loadCast(project.id)}/>
+      <div className="workspace-title"><div><span className="eyebrow">YOUR STUDIO</span><h1>{project?.title}</h1></div><button className="outline" disabled={uploading||busy||working} onClick={()=>mangaInput.current?.click()}>↑ Upload manga</button></div>
+      {castStrip}
       <div className="studio-grid"><aside className="conversation"><h2>Creative conversation</h2><div className="conversation-list">{scoped.length===0&&<p className="muted">Describe your story to begin.</p>}{scoped.map(j=><button key={j.id} className={"conversation-entry "+((j.id===manga?.id||j.id===anime?.id)?"entry-selected":"")} onClick={()=>chooseJob(j)}><span className="entry-kind">{j.type==="manga"?"▤ Manga":"▷ Anime"} · {j.action.replace("_"," ")}</span><strong>{j.user_prompt|| (j.origin==="uploaded"?"Uploaded manga":"Bring to life")}</strong><span className="entry-status">{j.status.replace("_"," ")}</span></button>)}</div>{target&&action==="refine"&&<div className="chips compact">{(kind==="anime"?["Slower camera","Smoother motion","More dramatic"]:["Add rain","More dramatic","Brighter mood"]).map(p=><button className="chip" key={p} onClick={()=>setDraft(old=>({...old,prompt:p}))}>{p}</button>)}</div>}{composerBlock}{working&&<p className="muted">Your creation is saved. Start another story anytime.</p>}</aside>
-      <div className="preview-grid"><Preview job={manga} kind="manga" versions={mangaVersions} onSelect={chooseJob} onAction={beginAction} onAnimate={()=>void run("anime","create")} onStop={j=>void stop(j)} onDownload={j=>void download(j)} onZoom={setZoom} mode={mode} busy={locked} onSaveCharacter={source=>{if(castLoading){setNotice("Your cast is loading. Try again shortly.");return;}setCastEditor({source});}}/><Preview job={anime} kind="anime" versions={animeVersions} onSelect={chooseJob} onAction={beginAction} onAnimate={()=>{}} onStop={j=>void stop(j)} onDownload={j=>void download(j)} onZoom={setZoom} mode={mode} busy={locked}/></div></div></>}
+      <div className="preview-grid"><Preview job={manga} kind="manga" versions={mangaVersions} onSelect={chooseJob} onAction={beginAction} onAnimate={()=>void run("anime","create")} onStop={j=>void stop(j)} onDownload={j=>void download(j)} onZoom={setZoom} mode={mode} busy={locked} onSaveCharacter={source=>{if(castLoading){setNotice("Your cast is loading. Try again shortly.");return;}setCastEditor({source});}}/><Preview job={anime} kind="anime" sourceUrl={manga?.status==="completed"&&!manga.expired?manga.output_url||undefined:undefined} versions={animeVersions} onSelect={chooseJob} onAction={beginAction} onAnimate={()=>{}} onStop={j=>void stop(j)} onDownload={j=>void download(j)} onZoom={setZoom} mode={mode} busy={locked}/></div></div></>}
     </main>
     <footer className="footer">Mangaka AI <span>Made for storytellers.</span><span>Powered by Mage</span></footer>
-    {project&&castEditor&&<CharacterDrawer key={project.id+":"+(castEditor.character?.id||castEditor.source?.id||"new")} projectId={project.id} editor={castEditor} pages={mangaVersions.filter(j=>j.status==="completed"&&!j.expired&&j.output_url)} onClose={()=>setCastEditor(null)} onSaved={saveCharacter}/>}
+    {castEditor&&<CharacterDrawer key={castEditor.character?.id||castEditor.source?.id||"new"} ensureProject={ensureProject} editor={castEditor} pages={mangaVersions.filter(j=>j.status==="completed"&&!j.expired&&j.output_url)} onClose={()=>setCastEditor(null)} onSaved={saveCharacter}/>}
     {advanced&&<div className="overlay" onClick={()=>setAdvanced(false)}><section className="drawer" role="dialog" aria-modal="true" aria-label="Choose models" onClick={e=>e.stopPropagation()}><div className="drawer-head"><h2>Choose models</h2><button className="close" onClick={()=>setAdvanced(false)} aria-label="Close models">×</button></div><p className="muted">Choose how your next creation is made.</p><input className="search" placeholder="Search models" aria-label="Search models" value={search} onChange={e=>setSearch(e.target.value)}/>{(["manga","anime"] as Kind[]).map(k=>{const m=chosen(k);const filtered=catalog?.models.filter(x=>compatible(x,k)&&(!search||x.name.toLowerCase().includes(search.toLowerCase())||keyFor(x)===choices[k].model))||[];return <div className="model-section" key={k}><label>{k==="manga"?"Image model":"Video model"}</label><select aria-label={k==="manga"?"Image model":"Video model"} value={choices[k].model} onChange={e=>{const next=filtered.find(x=>keyFor(x)===e.target.value);if(next)pick(k,next);}}><option value="">Choose a compatible model</option>{filtered.map(x=><option key={keyFor(x)} value={keyFor(x)}>{x.name}</option>)}</select>{m&&<><p>{m.description}</p>{!compatible(m,k)&&<p className="error-text">Choose a compatible model for this action.</p>}<span className="muted">{m.default_gems??"Unknown"} Gems · default configuration</span>{k==="anime"&&action==="refine"&&<p>{m.supports_video_edit?"Edit existing video":"Create a new take"}</p>}<div className="param-grid">{([["duration",m.durations],["resolution",m.resolutions],["aspect_ratio",m.aspect_ratios]] as [string,string[]][]).filter(([,values])=>values.length>0).map(([param,values])=><label key={param}>{param.replace("_"," ")}<select value={String(choices[k].params[param]??"")} onChange={e=>setChoices(old=>({...old,[k]:{...old[k],params:{...old[k].params,[param]:e.target.value}}}))}><option value="">Default</option>{values.map(v=><option key={v}>{v}</option>)}</select></label>)}</div>{k==="anime"&&m.supports_audio_toggle&&<label className="audio-option"><input type="checkbox" aria-label="Audio" checked={typeof choices[k].params.generate_audio==="boolean"?Boolean(choices[k].params.generate_audio):m.audio_default??false} onChange={e=>setChoices(old=>({...old,[k]:{...old[k],params:{...savedParams(old[k].params),generate_audio:e.target.checked}}}))}/><span>Audio <small>Ambient sound and effects</small></span></label>}</>}</div>;})}{!catalog&&(catalogLoading?<p role="status">Loading models...</p>:<div role="alert"><p>{catalogError||"Model choices are temporarily unavailable."}</p><button className="outline" onClick={()=>void reloadCatalog()}>Retry loading models</button></div>)}<button className="primary full" onClick={()=>setAdvanced(false)}>Done</button><button className="text-button" onClick={()=>switchMode("auto")}>Return to Auto</button></section></div>}
-    {history&&<div className="overlay" onClick={()=>setHistory(false)}><section className="drawer" role="dialog" aria-modal="true" aria-label="My stories" onClick={e=>e.stopPropagation()}><div className="drawer-head"><h2>My stories</h2><button className="close" onClick={()=>setHistory(false)}>×</button></div><button className="primary full" onClick={newStory}>＋ New story</button>{projects.map(p=><button className="story-row" key={p.id} onClick={()=>void openProject(p.id).catch(e=>setError(errorText(e)))}><strong>{p.title}</strong><span>{jobs.some(j=>j.project_id===p.id&&active(j))?"In progress":new Date(p.created_at).toLocaleDateString()}</span></button>)}</section></div>}
-    {zoom&&<div className="lightbox" role="dialog" aria-modal="true" aria-label="Manga preview" onClick={()=>setZoom(null)}><button className="close" onClick={()=>setZoom(null)}>×</button><img src={zoom} alt="Enlarged manga"/></div>}
+    {history&&<div className="overlay" onClick={()=>setHistory(false)}><section className="drawer" role="dialog" aria-modal="true" aria-label="My stories" onClick={e=>e.stopPropagation()}><div className="drawer-head"><h2>My stories</h2><button className="close" aria-label="Close stories" onClick={()=>setHistory(false)}>×</button></div><button className="primary full" onClick={newStory}>＋ New story</button>{projects.map(p=><button className="story-row" key={p.id} onClick={()=>void openProject(p.id).catch(e=>setError(errorText(e)))}><strong>{p.title}</strong><span>{jobs.some(j=>j.project_id===p.id&&active(j))?"In progress":new Date(p.created_at).toLocaleDateString()}</span></button>)}</section></div>}
+    {zoom&&<div className="lightbox" role="dialog" aria-modal="true" aria-label="Manga preview" onClick={()=>setZoom(null)}><button className="close" aria-label="Close manga preview" onClick={()=>setZoom(null)}>×</button><img src={zoom} alt="Enlarged manga"/></div>}
   </div>;
 }
