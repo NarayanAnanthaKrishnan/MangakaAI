@@ -53,14 +53,15 @@ def test_auto_branching_and_retry(client):
     project = new_project(client)
     data = {"project_id":project,"user_prompt":"Rain","idempotency_key":"same-request-123"}
     first = client.post("/api/generations/manga", json=data).json()
-    assert first["model_id"] == "mango-v4"
+    assert first["model_id"] == "nano-banana-v3"
     assert client.post("/api/generations/manga", json=data).json()["id"] == first["id"]
     assert client.post("/api/generations/manga", json={**data,"user_prompt":"Another story"}).status_code == 409
     manga = finish(client,first)
     response = client.post("/api/generations/anime",json={"project_id":project,"source_manga_id":manga["id"]})
     assert response.status_code == 202, response.text
     anime = finish(client,response.json())
-    assert anime["model_id"] == "melon-pro"
+    assert anime["model_id"] == "lemon-2"
+    assert anime["model_params_json"]["duration"] == "8"
     refine = client.post("/api/generations/anime",json={"project_id":project,"parent_id":anime["id"],"action":"refine","user_prompt":"Slower","selection_mode":"custom","architecture":"cherry","model_id":"cherry-2-pro"})
     assert refine.status_code == 202, refine.text
     edited = finish(client,refine.json())
@@ -81,13 +82,13 @@ def test_upload_reference_and_isolation(client):
     manga = response.json()
     assert manga["origin"] == "uploaded"
     assert client.get("/api/generations/"+manga["id"]+"/download").content == content
-    invalid = client.post("/api/generations/manga",json={"project_id":project,"action":"refine","parent_id":manga["id"],"user_prompt":"Rain","selection_mode":"custom","architecture":"anima","model_id":"anima"})
+    invalid = client.post("/api/generations/manga",json={"project_id":project,"action":"refine","parent_id":manga["id"],"user_prompt":"Rain","selection_mode":"custom","architecture":"anima","model_id":"anima-v1"})
     assert invalid.status_code == 422
     with TestClient(app) as stranger:
         assert stranger.get("/api/projects/"+project).status_code == 404
         assert stranger.get("/api/generations/"+manga["id"]).status_code == 404
     models = client.get("/api/models").json()["models"]
-    assert any(m["model_id"] == "anima" and not m["supports_image_edit"] for m in models)
+    assert any(m["model_id"] == "anima-v1" and not m["supports_image_edit"] for m in models)
 
 
 def test_manga_edit_regenerate(client):
@@ -227,7 +228,7 @@ def test_story_cast_lineage_and_compatibility(client):
         assert config["additional_images"] == [char["image_url"]]
         assert "Ren" in config["prompt"]
         assert "first_image" not in config and "last_image" not in config
-    text_fallback=client.post("/api/generations/manga",json={"project_id":project,"user_prompt":"A cat","character_ids":[char["id"]],"selection_mode":"custom","architecture":"anima","model_id":"anima"})
+    text_fallback=client.post("/api/generations/manga",json={"project_id":project,"user_prompt":"A cat","character_ids":[char["id"]],"selection_mode":"custom","architecture":"anima","model_id":"anima-v1"})
     assert text_fallback.status_code == 202,text_fallback.text
     assert text_fallback.json()["characters_used"][0]["portrait_used"] is False
     with Session() as db:
@@ -245,15 +246,15 @@ def test_cast_reference_limits():
     from app.model_router import route
     from fastapi import HTTPException
     portraits = [f"https://example.com/{i}.png" for i in range(10)]
-    _,_,config = route("manga","auto",None,None,{},"Story",character_images=portraits)
+    _,_,config = route("manga","custom","mango","mango-v4",{},"Story",character_images=portraits)
     assert len(config["additional_images"]) == 9
     with pytest.raises(HTTPException) as error:
-        route("manga","auto",None,None,{},"Story",image="page",reference="one-off",character_images=portraits[:9])
+        route("manga","custom","mango","mango-v4",{},"Story",image="page",reference="one-off",character_images=portraits[:9])
     assert error.value.status_code == 400
-    _,_,config = route("anime","auto",None,None,{},"Story",image="page",character_images=portraits[:6])
+    _,_,config = route("anime","custom","melon","melon-pro",{},"Story",image="page",character_images=portraits[:6])
     assert len(config["additional_images"]) == 6
     with pytest.raises(HTTPException) as error:
-        route("anime","auto",None,None,{},"Story",image="page",character_images=portraits[:7])
+        route("anime","custom","melon","melon-pro",{},"Story",image="page",character_images=portraits[:7])
     assert error.value.status_code == 400
 
 def test_expired_cast_and_replacement(client):
@@ -286,17 +287,17 @@ def test_native_audio_and_historical_settings(client):
     models = client.get("/api/models").json()["models"]
     melon = next(m for m in models if m["model_id"] == "melon-pro")
     assert melon["supports_audio_toggle"] is True and melon["audio_default"] is False
-    assert not next(m for m in models if m["model_id"] == "anima")["supports_audio_toggle"]
+    assert not next(m for m in models if m["model_id"] == "anima-v1")["supports_audio_toggle"]
     base = {"project_id":project,"source_manga_id":manga["id"],"character_ids":[character["id"]]}
     response = client.post("/api/generations/anime",json=base)
     assert response.status_code == 202,response.text
     video = finish(client,response.json())
     with Session() as db:
         config = db.get(Generation,video["id"]).submitted_config
-        assert config["generate_audio"] is True
+        assert config["audio"] is True
         assert config["prompt"].count(AUDIO_CUE) == 1
         assert config["image"] == manga["output_url"] and len(config["additional_images"]) == 1
-    assert video["model_params_json"]["generate_audio"] is True
+    assert video["model_params_json"]["audio"] is True
     refine = {"project_id":project,"action":"refine","parent_id":video["id"],"user_prompt":"Slower motion",
               "selection_mode":"custom","architecture":"melon","model_id":"melon-pro",
               "model_params":{"generate_audio":False},"character_ids":[character["id"]]}
@@ -312,12 +313,12 @@ def test_native_audio_and_historical_settings(client):
     with Session.begin() as db:
         legacy = db.get(Generation,video["id"])
         config = dict(legacy.submitted_config)
-        config.pop("generate_audio")
+        config.pop("audio")
         config["prompt"] = config["prompt"].replace(AUDIO_CUE,"")
         legacy.submitted_config = config
     old = client.post("/api/generations/anime",json={"project_id":project,"action":"regenerate","parent_id":video["id"]})
     assert old.status_code == 202,old.text
-    assert "generate_audio" not in old.json()["model_params_json"]
+    assert not {"generate_audio", "audio"}.intersection(old.json()["model_params_json"])
     invalid = client.post("/api/generations/anime",json={**base,"selection_mode":"custom","architecture":"melon",
         "model_id":"melon-pro","model_params":{"generate_audio":"true"}})
     assert invalid.status_code == 422
@@ -515,7 +516,7 @@ def test_optional_character_portraits_and_mixed_cast(client):
         assert "Reference 1: Hana. Short black hair" in config["prompt"]
         assert "Reference 2: Ren." in config["prompt"]
     # A text-only model can use descriptions, but a portrait alone is incompatible.
-    custom = {**request, "selection_mode": "custom", "architecture": "anima", "model_id": "anima"}
+    custom = {**request, "selection_mode": "custom", "architecture": "anima", "model_id": "anima-v1"}
     assert client.post("/api/generations/manga", json=custom).status_code == 400
     fallback = client.post("/api/generations/manga", json={**custom, "character_ids": ids[:2]})
     assert fallback.status_code == 202, fallback.text
@@ -576,3 +577,26 @@ def test_description_cast_does_not_consume_anime_reference_slots(client):
         assert config["image"] == manga["output_url"]
         assert "additional_images" not in config
         assert "Character: Traveler 7. Green coat" in config["prompt"]
+
+
+def test_benchmark_catalog_auto_format_and_custom_quality(client):
+    from app.catalog import APPROVED_MODELS
+    models = client.get("/api/models").json()["models"]
+    assert [(m["architecture"], m["model_id"]) for m in models] == list(APPROVED_MODELS)
+    project = new_project(client)
+    response = client.post("/api/generations/manga", json={"project_id":project,"user_prompt":"A cat","model_params":{"aspect_ratio":"9:16","resolution":"1K"}})
+    assert response.status_code == 202, response.text
+    manga = finish(client, response.json())
+    assert manga["model_params_json"] == {"aspect_ratio":"9:16","resolution":"2K"}
+    body = {"project_id":project,"source_manga_id":manga["id"]}
+    response = client.post("/api/generations/anime", json={**body,"model_params":{"aspect_ratio":"9:16"}})
+    assert response.status_code == 202, response.text
+    assert response.json()["model_params_json"] == {"aspect_ratio":"9:16","resolution":"720p","duration":"8","audio":True}
+    custom = {**body,"selection_mode":"custom","architecture":"lemon","model_id":"lemon-2"}
+    for resolution in ("480p","1080p"):
+        response = client.post("/api/generations/anime", json={**custom,"model_params":{"resolution":resolution}})
+        assert response.status_code == 202, response.text
+        with Session() as db:
+            assert db.get(Generation,response.json()["id"]).submitted_config["resolution"] == resolution
+    assert client.post("/api/generations/anime",json={**custom,"model_params":{"resolution":"4K"}}).status_code == 422
+    assert client.post("/api/generations/anime",json={**custom,"architecture":"seedance","model_id":"seedance-2.5"}).status_code == 422

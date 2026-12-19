@@ -1,5 +1,9 @@
 # Mangaka AI implementation handoff
 
+## Benchmark model selection update
+
+The approved Auto defaults are Nano Banana 3 (`nano_banana_v2` / `nano-banana-v3`), 2K and 2:3, and Lemon 2 (`lemon` / `lemon-2`), 720p, 16:9, eight seconds, native audio. These supersede older Auto model and duration decisions. Auto exposes simple independent format choices. Custom is restricted to the 13 benchmark-selected variants in `backend/app/catalog.py`; Seedance 2.5 and all untested models are excluded. Both Auto defaults remain available in Custom. Keep live capabilities and reference limits authoritative, preserve pending recovery and historical media, and validate resolution choices before submission. The five-second Lemon 2 benchmark cost 1,113 Gems; eight-second costs remain unverified. No paid verification was submitted.
+
 ## Latest verified checkpoint
 
 - Latest pushed application baseline: 2e0e585 on main; local HEAD and origin/main agree. The documentation updates after this commit are local until committed.

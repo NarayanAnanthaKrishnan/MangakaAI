@@ -56,7 +56,7 @@ python -m pytest backend/tests -q
 - Begin with GET /api/projects to establish the anonymous session. Preserve cookies on all same-origin requests.
 - POST generation requests include a caller-generated unique idempotency_key. Keep the same key for transport retries, and use a new key for intentionally new versions.
 - For uploads, POST /api/uploads/sign with content_type and size in bytes, then PUT the raw file to the returned upload_url with the ticket headers. Register the completed upload using asset_id, or attach reference_asset_id to a manga generation. Mock uploads use the local API; live uploads use Mage storage.
-- GET /api/models returns normalized variants and valid options, the Auto configuration, for the live Mage catalog. Live default Gem pricing is architecture-level.
+- GET /api/models returns the benchmark-selected variants, their live supported options, and the Auto configuration. Live default Gem pricing is architecture-level.
 - Poll manga every two seconds and anime every five to fifteen seconds. Terminal statuses are completed, failed and cancelled. Mock output is labeled fixture media and does not represent Mage quality.
 - Each generation type is enabled when its session limit, global limit, and the shared Gem threshold are positive. Missing limits return 503; exhausted limits return 429. Counts reset at UTC midnight. The Gem threshold stops subsequent submissions once recorded spend reaches the configured value; the last job can exceed that threshold because Mage reports exact cost after submission.
 - Media expires according to Mage's returned timestamps. A browser should use the download endpoint for originals, and prompt the user to recreate or upload expired inputs.
@@ -163,3 +163,9 @@ Four alternating editorial feature rows follow the genre carousel. They introduc
 Pitch a Scene and Try a Quick Prompt focus the existing composer and preserve its draft. Add a Reference and Upload Your Manga open the existing image-picker flows when available. All four actions scroll back to the composer, respect reduced motion, and create no paid request on their own.
 
 `npx tsc --noEmit` and the full production build passed. Static HTML checks confirmed the section order, rows, CTA labels and responsive order classes. Theme-token contrast checks passed in Light and Dark. The added Playwright layout, theme, focus and file-picker regression is syntax-checked; browser execution is pending because `@playwright/test` is unavailable.
+
+## Benchmark-selected models
+
+Auto uses Nano Banana 3 at 2K for manga and Lemon 2 at 720p for eight-second anime clips with native audio. Page and video formats can be selected independently. Custom supports the seven tested image models and six retained video models, including the Auto defaults. Seedance 2.5 failed its benchmark and is excluded. The catalog remains authoritative for each model?s resolutions, durations, media compatibility and reference capacity.
+
+The Nano Banana 3 benchmark cost 76 Gems at 2K. Lemon 2 cost 1,113 Gems at 720p for five seconds with audio. Eight-second billing and latency have yet to be measured. Existing completed versions and pending submission recovery preserve their recorded configuration.

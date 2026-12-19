@@ -36,13 +36,13 @@ LIMITS = {key: int(os.getenv(key) or 0) for key in (
 )}
 AUTO = {
     "manga": {
-        "architecture": os.getenv("AUTO_IMAGE_ARCHITECTURE", "mango"),
-        "model_id": os.getenv("AUTO_IMAGE_MODEL", "mango-v4"),
+        "architecture": os.getenv("AUTO_IMAGE_ARCHITECTURE", "nano_banana_v2"),
+        "model_id": os.getenv("AUTO_IMAGE_MODEL", "nano-banana-v3"),
         "params": {"aspect_ratio": os.getenv("AUTO_IMAGE_ASPECT_RATIO", "2:3"), "resolution": os.getenv("AUTO_IMAGE_RESOLUTION", "2K")},
     },
     "anime": {
-        "architecture": os.getenv("AUTO_VIDEO_ARCHITECTURE", "melon"),
-        "model_id": os.getenv("AUTO_VIDEO_MODEL", "melon-pro"),
-        "params": {"aspect_ratio": os.getenv("AUTO_VIDEO_ASPECT_RATIO", "16:9"), "resolution": os.getenv("AUTO_VIDEO_RESOLUTION", "720p"), "duration": os.getenv("AUTO_VIDEO_DURATION", "10"), "generate_audio": flag("AUTO_VIDEO_GENERATE_AUDIO", "true")},
+        "architecture": os.getenv("AUTO_VIDEO_ARCHITECTURE", "lemon"),
+        "model_id": os.getenv("AUTO_VIDEO_MODEL", "lemon-2"),
+        "params": {"aspect_ratio": os.getenv("AUTO_VIDEO_ASPECT_RATIO", "16:9"), "resolution": os.getenv("AUTO_VIDEO_RESOLUTION", "720p"), "duration": os.getenv("AUTO_VIDEO_DURATION", "8"), "generate_audio": flag("AUTO_VIDEO_GENERATE_AUDIO", "true")},
     },
 }

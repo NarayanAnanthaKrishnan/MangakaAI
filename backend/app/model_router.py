@@ -18,7 +18,7 @@ def route(kind, mode, architecture, model_id, params, prompt, image=None, video=
     model = resolve_model(kind, mode, architecture, model_id)
     architecture, model_id = model["architecture"], model["model_id"]
     if mode == "auto":
-        params = AUTO[kind]["params"]
+        params = {**AUTO[kind]["params"], **({"aspect_ratio": params["aspect_ratio"]} if "aspect_ratio" in params else {})}
     config = {"prompt": prompt}
     if model["has_model_id"]:
         config["model_id"] = model_id
@@ -28,7 +28,7 @@ def route(kind, mode, architecture, model_id, params, prompt, image=None, video=
     audio_field = model.get("audio_field")
     if audio_field:
         config[audio_field] = audio_values[0] if audio_values else model["audio_default"]
-    elif audio_values and (mode == "custom" or architecture == "melon"):
+    elif audio_values and (mode == "custom" or any(audio_values)):
         raise HTTPException(422, "The selected model does not expose an audio setting.")
     for key, value in params.items():
         if key in {"generate_audio", "audio"}:

@@ -103,6 +103,12 @@ input, select, textarea { color: var(--ink); }
 .composer textarea { min-height: 112px; padding: 8px 4px; line-height: 1.65; }
 .composer textarea::placeholder { color: var(--muted); opacity: .85; }
 .composer-footer { padding-top: 13px; }
+.hero .composer-tools .auto-format select { width: 145px; }
+@media (min-width: 421px) {
+  .hero .composer-footer { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .hero .composer-tools { min-width: 0; }
+  .hero .composer-submit { justify-self: end; }
+}
 .attachment-control {
   color: var(--ink); width: 38px; height: 38px; border: 1px solid var(--line-strong); border-radius: 9px; font-size: 24px;
 }

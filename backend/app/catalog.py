@@ -30,11 +30,34 @@ def fixture(architecture, name, kind, variants, reference=True, video=False):
             "gems": 50 if kind == "image" else 1050}
 
 
+APPROVED_MODELS = (
+    ("nano_banana_v2", "nano-banana-v3"), ("mango", "mango-v4"),
+    ("gpt_image_2", "gpt-image-2.6-flare"), ("seedream", "seedream-5.5"),
+    ("minimax_h3_image", "minimax-h3-image"), ("flux2", "flux2-dev"), ("anima", "anima-v1"),
+    ("lemon", "lemon-2"), ("melon", "melon-pro"), ("cherry", "cherry-2-pro"),
+    ("magi", "magi-2.0"), ("wan_3", "wan-3.0"), ("minimax_h3", "minimax-h3"),
+)
+
+
+def benchmark_fixture(architecture, variant, kind):
+    result = fixture(architecture, variant, kind, [variant], reference=architecture != "anima",
+                     video=architecture in {"lemon", "cherry"})
+    if architecture == "nano_banana_v2":
+        result["max_images"] = 14
+    if architecture == "lemon":
+        result["max_images"] = 50
+        result["input_schema"]["properties"]["audio"] = {"type": "boolean", "default": False}
+        result["options"]["resolution"] = ["480p", "720p", "1080p"]
+        result["input_schema"]["properties"]["resolution"]["enum"] = result["options"]["resolution"]
+    if kind == "video":
+        result["options"]["duration"].append("8")
+    result["options"]["aspect_ratio"].append("9:16")
+    return result
+
+
 MOCK_CATALOG = {"architectures": [
-    fixture("mango", "Mango", "image", ["mango-v4", "mango-v3"]),
-    fixture("anima", "Anima", "image", ["anima"], False),
-    fixture("melon", "Melon", "video", ["melon-pro", "melon"]),
-    fixture("cherry", "Cherry", "video", ["cherry-2-pro"], video=True),
+    benchmark_fixture(architecture, variant, "image" if index < 7 else "video")
+    for index, (architecture, variant) in enumerate(APPROVED_MODELS)
 ]}
 
 
@@ -72,6 +95,10 @@ def normalize(payload):
         for variant in variants:
             valid = {**options, **arch.get("options_by_model", {}).get(variant, {})}
             valid.pop("model_id", None)
+            for field in ("resolution", "duration", "aspect_ratio"):
+                values = props.get(field, {}).get("enum")
+                if values is not None:
+                    valid[field] = [v for v in valid.get(field, values) if v in values]
             audio_field, audio_default = audio_option(arch["type"], props, base, valid)
             images = arch.get("image_inputs") or {}
             refs = images.get("references") or {}
@@ -118,7 +145,9 @@ class Catalog:
                 else:
                     with Mage(timeout=15, max_retries=1) as mage:
                         payload = mage.architectures.list()
-                self.models = normalize(payload)
+                normalized = normalize(payload)
+                by_key = {(m["architecture"], m["model_id"]): m for m in normalized}
+                self.models = [by_key[key] for key in APPROVED_MODELS if key in by_key]
                 self.loaded = monotonic()
             except MageError:
                 if self.models is None:

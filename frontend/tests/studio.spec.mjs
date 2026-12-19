@@ -286,3 +286,32 @@ test("a description-only character is active for the first manga after refresh",
   expect(job.characters_used).toEqual([{id:expect.any(String),name:"Akira",description:"Dark cloak and red scarf",portrait_used:false}]);
   await expect(page.getByRole("button",{name:"Bring to life"})).toBeEnabled({timeout:15000});
 });
+
+
+test("Auto formats persist and Custom offers only benchmark models", async ({page}) => {
+  await page.setViewportSize({width:1280,height:900});
+  await page.goto("/");
+  await page.getByLabel("Page format").selectOption("9:16");
+  const footer = page.locator(".hero .composer-footer");
+  const submit = await footer.getByRole("button",{name:"Create manga"}).boundingBox();
+  const mode = await footer.getByRole("group",{name:"Creation mode"}).boundingBox();
+  expect(Math.abs(submit.y+submit.height/2-mode.y-mode.height/2)).toBeLessThan(5);
+  expect(submit.x).toBeGreaterThan(mode.x+mode.width);
+  await page.reload();
+  await expect(page.getByLabel("Page format")).toHaveValue("9:16");
+  await page.getByRole("button",{name:"Choose models"}).click();
+  await expect(page.getByLabel("Image model").locator("option")).toHaveCount(8);
+  await expect(page.getByLabel("Video model").locator("option")).toHaveCount(7);
+  await expect(page.getByLabel("Video model")).toHaveValue("lemon/lemon-2");
+  await page.getByLabel("Video resolution").selectOption("1080p");
+  await page.getByRole("button",{name:"Return to Auto"}).click();
+  await page.getByLabel("What story do you want to create?").fill("A cat in rain");
+  const imageRequest=page.waitForRequest(r=>r.url().endsWith("/api/generations/manga")&&r.method()==="POST");
+  await page.getByRole("button",{name:"Create manga"}).click();
+  expect((await imageRequest).postDataJSON().model_params.aspect_ratio).toBe("9:16");
+  await expect(page.getByRole("button",{name:"Bring to life"})).toBeEnabled({timeout:15000});
+  await page.getByLabel("Video format").selectOption("9:16");
+  const videoRequest=page.waitForRequest(r=>r.url().endsWith("/api/generations/anime")&&r.method()==="POST");
+  await page.getByRole("button",{name:"Bring to life"}).click();
+  expect((await videoRequest).postDataJSON().model_params.aspect_ratio).toBe("9:16");
+});

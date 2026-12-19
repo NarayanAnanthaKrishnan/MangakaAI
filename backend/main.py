@@ -21,7 +21,7 @@ from sqlalchemy import select, func, update
 
 from app.config import MOCK, AUTO, LIMITS, SECRET
 from app.db import Session, Project, Asset, Character, Generation, AdmissionLock, initialize_local, now, uid
-from app.catalog import catalog
+from app.catalog import APPROVED_MODELS, catalog
 from app.model_router import route, resolve_model
 from app.prompts import manga_prompt, anime_prompt, with_audio_cue, without_audio_cue
 
@@ -709,6 +709,8 @@ def prepare(db, data, kind, owner):
     if parent and data.action == "regenerate":
         if parent.origin == "uploaded":
             raise HTTPException(422, "Refine the uploaded page or create a new manga.")
+        if (parent.architecture, parent.model_id) not in APPROVED_MODELS:
+            raise HTTPException(422, "This model is no longer offered. Choose a model for a new version.")
         import copy
         config = copy.deepcopy(parent.submitted_config)
         config.pop("seed", None)
