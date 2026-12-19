@@ -2,6 +2,7 @@
 from uuid import uuid4
 
 from sqlalchemy import JSON, ForeignKey, LargeBinary, String, Text, Float, Integer, create_engine, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -100,7 +101,12 @@ def make_engine(url):
         def foreign_keys(connection, _):
             connection.execute("PRAGMA foreign_keys=ON")
         return result
-    return create_engine(url, poolclass=NullPool, connect_args={"prepare_threshold": None})
+    parsed = make_url(url)
+    connect_args = {"prepare_threshold": None}
+    if parsed.host and parsed.host.endswith((".supabase.co", ".pooler.supabase.com")):
+        sslmode = parsed.query.get("sslmode", "require")
+        connect_args["sslmode"] = sslmode if sslmode in {"verify-ca", "verify-full"} else "require"
+    return create_engine(url, poolclass=NullPool, connect_args=connect_args)
 
 
 engine = make_engine(DATABASE_URL)

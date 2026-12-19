@@ -111,7 +111,7 @@ def test_live_guard_and_provider_status(client, monkeypatch):
     from app.db import Generation
     project = new_project(client)
     monkeypatch.setattr(main, "MOCK", False)
-    monkeypatch.setattr(main, "LIMITS", {key: 0 for key in main.LIMITS})
+    monkeypatch.setattr(main, "REVIEW_GEM_BUDGET", 0)
     response = client.post("/api/generations/manga", json={"project_id":project,"user_prompt":"No credit"})
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "creation_limits_unconfigured"
@@ -150,36 +150,51 @@ def test_phase_three_upload_recovery_cancel_and_catalog(client):
     assert client.get("/api/health").json()["status"] == "ok"
 
 
-def test_health_alias_and_independent_limits(client, monkeypatch):
+def test_shared_review_budget(client, monkeypatch):
     import main
     from fastapi import HTTPException
     assert client.get("/health").json() == client.get("/api/health").json() == {"status": "ok"}
     project = new_project(client)
-    monkeypatch.setattr(main, "MOCK", False)
-    monkeypatch.setattr(main, "LIMITS", {
-        "SESSION_DAILY_IMAGE_LIMIT": 1,
-        "GLOBAL_DAILY_IMAGE_LIMIT": 1000,
-        "SESSION_DAILY_VIDEO_LIMIT": 0,
-        "GLOBAL_DAILY_VIDEO_LIMIT": 0,
-        "GLOBAL_DAILY_GEM_THRESHOLD": 100000,
-    })
-    # Exercise admission with the test database, without calling the provider.
-    with Session() as db:
-        owner = db.get(main.Project, project).owner
-        main.reserve(db, owner, "manga")
-        with pytest.raises(HTTPException) as disabled:
-            main.reserve(db, owner, "anime")
-        assert disabled.value.status_code == 503
-    monkeypatch.setattr(main, "MOCK", True)
-    finish(client, client.post("/api/generations/manga", json={
-        "project_id":project, "user_prompt":"A cat"
+    image_payload = {"project_id":project, "user_prompt":"A cat", "idempotency_key":"review-existing-image"}
+    manga = finish(client, client.post("/api/generations/manga", json=image_payload).json())
+    anime = finish(client, client.post("/api/generations/anime", json={
+        "project_id":project, "source_manga_id":manga["id"]
     }).json())
+    start = datetime.now(timezone.utc).isoformat()
+    monkeypatch.setattr(main, "REVIEW_BUDGET_START", start)
+    monkeypatch.setattr(main, "REVIEW_GEM_BUDGET", 50000)
+    with Session.begin() as db:
+        image_row = db.get(Generation, manga["id"])
+        video_row = db.get(Generation, anime["id"])
+        image_row.created_at = video_row.created_at = start
+        image_row.gems_charged = 49000
+        video_row.gems_charged = 999
     monkeypatch.setattr(main, "MOCK", False)
+    with Session.begin() as db:
+        main.reserve(db)
+        db.get(Generation, anime["id"]).gems_charged = 1000
     exhausted = client.post("/api/generations/manga", json={
         "project_id":project, "user_prompt":"Another cat"
     })
     assert exhausted.status_code == 429
-    assert "allowance" in exhausted.json()["detail"]
+    assert "shared creation budget" in exhausted.json()["detail"]
+    assert client.post("/api/generations/manga", json=image_payload).json()["id"] == manga["id"]
+    with TestClient(app) as stranger:
+        other = new_project(stranger)
+        assert stranger.post("/api/generations/manga", json={"project_id":other,"user_prompt":"Rain"}).status_code == 429
+    assert client.post("/api/generations/anime", json={"project_id":project,"source_manga_id":manga["id"]}).status_code == 429
+    assert client.get("/api/projects/" + project).status_code == 200
+    with Session.begin() as db:
+        db.get(Generation, anime["id"]).gems_refunded = 1
+        db.flush()
+        main.reserve(db)
+        row = db.get(Generation, anime["id"])
+        row.status, row.gems_charged, row.gems_refunded = "in_progress", 0, 0
+        db.flush()
+        with pytest.raises(HTTPException) as pending:
+            main.reserve(db)
+        assert pending.value.status_code == 409
+        row.status = "completed"
 
 def test_story_cast_lineage_and_compatibility(client):
     project = new_project(client)
@@ -382,6 +397,75 @@ def test_live_upload_fallback_reuses_asset_and_original_bytes(client, monkeypatc
         assert db.get(Asset,asset_id).url == new_url
     monkeypatch.setenv("VERCEL","1")
     assert main.fallback_upload_limit() == 4*1024*1024
+
+
+def test_large_upload_storage_fallback(client, monkeypatch):
+    import main
+    from app.db import Asset
+    from fastapi import HTTPException
+    import httpx
+
+    raw = (Path(__file__).parents[1] / "media/mock.png").read_bytes()
+    ticket = client.post("/api/uploads/sign", json={"content_type": "image/png", "size": len(raw)}).json()
+    asset_id = ticket["asset_id"]
+    origin = "https://storage.example/storage/v1"
+    new_url = "https://cdn3.mage.space/temp/30d/uploads/staged.png"
+    uploads, deletions = [], []
+    with Session() as db:
+        path = main.staging_path(db.get(Asset, asset_id))
+
+    def sign(url, **kwargs):
+        assert url == f"{origin}/object/upload/sign/staging/{path}"
+        return httpx.Response(200, json={"url": f"/object/upload/sign/staging/{path}?token=test"}, request=httpx.Request("POST", url))
+
+    class FakeResponse:
+        status_code = 200
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def raise_for_status(self): pass
+        def iter_bytes(self): yield raw
+
+    def stream(method, url, **kwargs):
+        assert url == f"{origin}/object/authenticated/staging/{path}"
+        return FakeResponse()
+
+    def verify(asset):
+        if asset.url != new_url:
+            raise HTTPException(409, "Complete your upload first.")
+        asset.verified_at = main.now()
+        return asset.url
+
+    class FakeMage:
+        def __init__(self, **kwargs): self.uploads = self
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def upload(self, body, *, content_type):
+            uploads.append(body)
+            return {"url": new_url, "url_expires_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()}
+
+    monkeypatch.setattr(main, "MOCK", False)
+    monkeypatch.setattr(main, "fallback_upload_limit", lambda: len(raw) - 1)
+    monkeypatch.setattr(main, "upload_storage", lambda: (origin, "staging", {}))
+    monkeypatch.setattr(main, "Mage", FakeMage)
+    monkeypatch.setattr(main, "check_asset", verify)
+    monkeypatch.setattr(main.httpx, "post", sign)
+    monkeypatch.setattr(main.httpx, "stream", stream)
+    def delete(url, **kwargs):
+        deletions.append(url)
+        return httpx.Response(200, request=httpx.Request("DELETE", url))
+    monkeypatch.setattr(main.httpx, "delete", delete)
+
+    endpoint = f"/api/uploads/{asset_id}"
+    with TestClient(app) as stranger:
+        assert stranger.post(endpoint + "/storage-ticket").status_code == 404
+    assert client.put(endpoint, content=raw, headers=ticket["headers"]).status_code == 413
+    signed = client.post(endpoint + "/storage-ticket")
+    assert signed.status_code == 200
+    assert signed.json()["upload_url"] == f"{origin}/object/upload/sign/staging/{path}?token=test"
+    assert client.post(endpoint + "/complete").json()["url"] == new_url
+    assert client.post(endpoint + "/complete").json()["url"] == new_url
+    assert uploads == [raw]
+    assert deletions == [f"{origin}/object/staging/{path}"]
 
 def test_cdn_verification_persisted_for_manga_registration(client, monkeypatch):
     import main

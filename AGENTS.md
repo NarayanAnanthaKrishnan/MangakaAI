@@ -1,5 +1,15 @@
 # Mangaka AI implementation handoff
 
+## Production hardening checkpoint
+
+- The public reviewer link uses a shared 50,000-Gem review budget, configured by `REVIEW_GEM_BUDGET` and `REVIEW_BUDGET_START`, with no per-session, daily, or generation-count quotas. Admission counts recorded charges less refunds and protects uncertain submissions. Because the REST API reports exact cost after submission, the final accepted job may cross the budget threshold. Keep Mage automatic top-up off. Existing historical outputs and free uploads remain accessible after budget exhaustion.
+
+- The Supabase transaction pooler is configured locally with mandatory TLS and a separate direct migration connection. Read-only checks confirmed revision `0004_optional_portraits` and the admission lock. No migration was required.
+- The three configured private Storage buckets exist. A live 5.3 MB signed staging transfer registered a zero-Gem manga and a durable Cast portrait in an isolated verification database. Signed browser CORS transfer, private portrait reads and signed MP4 download bytes were verified. Staging objects are removed after successful recovery.
+- The Welcome animation feature plays the bundled, matched Nano Banana 3 / five-second Lemon 2 benchmark. The rest of the page layout is preserved. Accent contrast is corrected in both themes.
+- All 19 backend tests and 16 isolated Playwright tests passed, including hydration, playback, mobile layouts, upload recovery and story history. TypeScript and the production build passed. Keep user-run servers separate from Playwright's build directory.
+- Vercel deployment is deferred to the final release step at the user's request. Public-demo spending policy remains pending. No new paid Mage generation was submitted.
+
 ## Benchmark model selection update
 
 The approved Auto defaults are Nano Banana 3 (`nano_banana_v2` / `nano-banana-v3`), 2K and 2:3, and Lemon 2 (`lemon` / `lemon-2`), 720p, 16:9, eight seconds, native audio. These supersede older Auto model and duration decisions. Auto exposes simple independent format choices. Custom is restricted to the 13 benchmark-selected variants in `backend/app/catalog.py`; Seedance 2.5 and all untested models are excluded. Both Auto defaults remain available in Custom. Keep live capabilities and reference limits authoritative, preserve pending recovery and historical media, and validate resolution choices before submission. The five-second Lemon 2 benchmark cost 1,113 Gems; eight-second costs remain unverified. No paid verification was submitted.

@@ -1,10 +1,22 @@
-﻿import { test, expect } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 import { resolve } from "node:path";
+async function openStudio(page) {
+  await page.goto("/");
+  await expect(page.getByRole("button",{name:"Upload your own manga"})).toBeEnabled();
+}
+
+test("the finished showcase plays its bundled anime", async ({page}) => {
+  await openStudio(page);
+  const video=page.getByLabel("Finished five-second anime example");
+  await expect(video).toBeVisible();
+  await video.evaluate(element=>{element.muted=true;return element.play();});
+  await expect.poll(()=>video.evaluate(element=>element.currentTime)).toBeGreaterThan(0);
+});
 
 test("why try features alternate, stack and open the existing composer controls", async ({page}) => {
   await page.setViewportSize({width:1280,height:900});
   await page.addInitScript(()=>localStorage.setItem("mangaka-theme","light"));
-  await page.goto("/");
+  await openStudio(page);
   const section=page.getByRole("region",{name:"Why Try Mangaka AI"});
   const rows=section.getByRole("article");
   await expect(rows).toHaveCount(4);
@@ -40,7 +52,7 @@ test("why try features alternate, stack and open the existing composer controls"
 });
 
 test("genre slideshow advances automatically and respects playback and motion preferences", async ({page}) => {
-  await page.goto("/");
+  await openStudio(page);
   const section=page.getByRole("region",{name:"Every Genre in Between"});
   await section.locator(".genre-track").scrollIntoViewIfNeeded();
   const first=section.getByRole("tab",{name:"Photo to manga"});
@@ -62,7 +74,7 @@ test("genre showcase navigates, copies and applies prompts on desktop and mobile
   await context.grantPermissions(["clipboard-read","clipboard-write"]);
   await page.setViewportSize({width:1280,height:900});
   await page.addInitScript(()=>localStorage.setItem("mangaka-theme","light"));
-  await page.goto("/");
+  await openStudio(page);
   const section=page.getByRole("region",{name:"Every Genre in Between"});
   const tabs=section.getByRole("tab");
   await expect(tabs).toHaveCount(5);
@@ -84,6 +96,11 @@ test("genre showcase navigates, copies and applies prompts on desktop and mobile
   await expect.poll(()=>tabs.first().evaluate(el=>getComputedStyle(el).backgroundColor)).not.toBe(light);
   await page.setViewportSize({width:390,height:844});
   await section.getByRole("tab",{name:"Horror"}).click();
+  await expect(section.getByRole("tab",{name:"Horror"})).toHaveAttribute("aria-selected","true");
+  await expect.poll(()=>section.locator(".genre-slide[data-active=true]").evaluate(el=>{
+    const outer=el.parentElement.getBoundingClientRect(),inner=el.getBoundingClientRect();
+    return Math.abs(inner.left+inner.width/2-outer.left-outer.width/2);
+  })).toBeLessThan(3);
   await section.getByRole("button",{name:"Next genre"}).click();
   await expect(section.getByRole("tab",{name:"Mecha"})).toHaveAttribute("aria-selected","true");
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390);
@@ -97,7 +114,7 @@ test("genre showcase navigates, copies and applies prompts on desktop and mobile
 test("welcome steps respond to theme and layout and return focus to the composer", async ({page}) => {
   await page.setViewportSize({width:1280,height:900});
   await page.addInitScript(()=>localStorage.setItem("mangaka-theme","light"));
-  await page.goto("/");
+  await openStudio(page);
   const section=page.getByRole("region",{name:"How Your Story Comes to Life"});
   const intro=section.getByRole("heading",{level:2}).locator("..");
   const cards=section.getByRole("listitem");
@@ -119,7 +136,7 @@ test("welcome steps respond to theme and layout and return focus to the composer
 });
 
 test("create, animate, refine and restore a story", async ({page}) => {
-  await page.goto("/");
+  await openStudio(page);
   await page.getByLabel("What story do you want to create?").fill("A cat watching rain");
   await page.getByRole("button",{name:"Create manga"}).click();
   await expect(page.getByRole("button",{name:"Bring to life"})).toBeEnabled({timeout:15000});
@@ -133,7 +150,7 @@ test("create, animate, refine and restore a story", async ({page}) => {
 });
 
 test("restore an attached reference before submitting", async ({page}) => {
-  await page.goto("/");
+  await openStudio(page);
   await page.getByLabel("What story do you want to create?").fill("My saved draft");
   await page.locator('input[type="file"]').first().setInputFiles(resolve("../backend/media/mock.png"));
   await expect(page.getByAltText("Attached reference")).toBeVisible({timeout:15000});
@@ -143,7 +160,7 @@ test("restore an attached reference before submitting", async ({page}) => {
 });
 
 test("upload a manga and cancel an active animation", async ({page}) => {
-  await page.goto("/");
+  await openStudio(page);
   await page.locator('input[type="file"]').nth(1).setInputFiles(resolve("../backend/media/mock.png"));
   await expect(page.getByRole("button",{name:"Bring to life"})).toBeEnabled({timeout:15000});
   await page.getByRole("button",{name:"Bring to life"}).click();
@@ -154,7 +171,7 @@ test("upload a manga and cancel an active animation", async ({page}) => {
 
 test("custom mode and mobile layout", async ({page}) => {
   await page.setViewportSize({width:390,height:844});
-  await page.goto("/");
+  await openStudio(page);
   await page.getByRole("button",{name:"Choose models"}).click();
   await expect(page.getByLabel("Image model")).toBeVisible({timeout:10000});
   await expect(page.getByLabel("Video model")).toBeVisible();
@@ -163,7 +180,7 @@ test("custom mode and mobile layout", async ({page}) => {
 });
 
 test("save a story character, refresh cast selection, and generate another version", async ({page}) => {
-  await page.goto("/");
+  await openStudio(page);
   await page.getByLabel("What story do you want to create?").fill("A cat watching rain");
   await page.getByRole("button",{name:"Create manga"}).click();
   await expect(page.getByRole("button",{name:"Save character"})).toBeVisible({timeout:15000});
@@ -188,7 +205,7 @@ test("browser storage failure falls back to the owned upload endpoint", async ({
     await route.fulfill({response,json:{...ticket,upload_url:"https://storage.googleapis.com/test-blocked/image.png"}});
   });
   await page.route("https://storage.googleapis.com/test-blocked/**",route=>route.abort());
-  await page.goto("/");
+  await openStudio(page);
   await page.locator('input[type="file"]').nth(1).setInputFiles(resolve("../backend/media/mock.png"));
   await expect(page.getByRole("button",{name:"Bring to life"})).toBeEnabled({timeout:15000});
   await expect(page.getByAltText("Created manga page")).toBeVisible();
@@ -196,7 +213,7 @@ test("browser storage failure falls back to the owned upload endpoint", async ({
 
 
 test("create a cast before the first manga and restore the draft", async ({page}) => {
-  await page.goto("/");
+  await openStudio(page);
   await page.getByRole("button",{name:/Character/}).click();
   await page.getByRole("button",{name:"Close character drawer"}).click();
   await expect(page).not.toHaveURL(/story=/);
@@ -226,7 +243,7 @@ test("appearance follows the system, persists, and preserves the story composer"
   page.on("console", message=>{
     if(message.type()==="error"&&/hydrat|server rendered/i.test(message.text())) hydrationErrors.push(message.text());
   });
-  await page.goto("/");
+  await openStudio(page);
   await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
   const prompt=page.getByLabel("What story do you want to create?");
   await prompt.fill("A rainy evening in the city");
@@ -248,7 +265,7 @@ test("appearance follows the system, persists, and preserves the story composer"
 test("cinematic visuals respect reduced motion and a small viewport", async ({page}) => {
   await page.setViewportSize({width:360,height:800});
   await page.emulateMedia({colorScheme:"dark", reducedMotion:"reduce"});
-  await page.goto("/");
+  await openStudio(page);
   await expect(page.locator(".floating-manga").first()).not.toBeVisible();
   await expect(page.locator(".hero")).toHaveCSS("animation-name","none");
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
@@ -262,7 +279,7 @@ test("cinematic visuals respect reduced motion and a small viewport", async ({pa
 });
 
 test("a description-only character is active for the first manga after refresh", async ({page}) => {
-  await page.goto("/");
+  await openStudio(page);
   await page.getByRole("button",{name:/Character/}).click();
   const drawer=page.getByRole("dialog",{name:"Add character"});
   await drawer.getByLabel("Name",{exact:true}).fill("Akira");
@@ -290,7 +307,7 @@ test("a description-only character is active for the first manga after refresh",
 
 test("Auto formats persist and Custom offers only benchmark models", async ({page}) => {
   await page.setViewportSize({width:1280,height:900});
-  await page.goto("/");
+  await openStudio(page);
   await page.getByLabel("Page format").selectOption("9:16");
   const footer = page.locator(".hero .composer-footer");
   const submit = await footer.getByRole("button",{name:"Create manga"}).boundingBox();

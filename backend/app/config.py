@@ -1,4 +1,5 @@
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -30,10 +31,11 @@ if os.getenv("VERCEL") and DATABASE_URL.startswith("sqlite"):
 if not MOCK and DATABASE_URL.startswith("sqlite") and os.getenv("VERCEL"):
     raise RuntimeError("Live deployment requires PostgreSQL")
 
-LIMITS = {key: int(os.getenv(key) or 0) for key in (
-    "SESSION_DAILY_IMAGE_LIMIT", "SESSION_DAILY_VIDEO_LIMIT",
-    "GLOBAL_DAILY_IMAGE_LIMIT", "GLOBAL_DAILY_VIDEO_LIMIT", "GLOBAL_DAILY_GEM_THRESHOLD",
-)}
+REVIEW_GEM_BUDGET = int(os.getenv("REVIEW_GEM_BUDGET") or 0)
+review_start = datetime.fromisoformat(os.getenv("REVIEW_BUDGET_START") or "1970-01-01T00:00:00+00:00")
+if review_start.tzinfo is None:
+    review_start = review_start.replace(tzinfo=timezone.utc)
+REVIEW_BUDGET_START = review_start.astimezone(timezone.utc).isoformat()
 AUTO = {
     "manga": {
         "architecture": os.getenv("AUTO_IMAGE_ARCHITECTURE", "nano_banana_v2"),

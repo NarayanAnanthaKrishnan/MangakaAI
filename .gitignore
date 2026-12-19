@@ -4,6 +4,7 @@
 .vercel/
 node_modules/
 .next/
+.next-playwright/
 .pnpm-store/
 *.tsbuildinfo
 next-env.d.ts
@@ -12,6 +13,13 @@ __pycache__/
 .pytest_cache/
 *.pyc
 *.sqlite3
+*.sqlite
+*.db
+*.sqlite3-*
+*.sqlite-*
+*.db-journal
+*.db-wal
+*.db-shm
 playwright-report/
 test-results/
 testing/

@@ -19,7 +19,7 @@ export type Model = {architecture:string;model_id:string;name:string;description
   max_references:number;durations:string[];resolutions:string[];aspect_ratios:string[];
   default_gems:number|null;defaults:Record<string,string>;supports_audio_toggle:boolean;audio_default:boolean|null};
 export type Catalog = {models:Model[];auto:Record<Kind,{architecture:string;model_id:string;params:ModelParams}>};
-export type Ticket = Asset & {upload_url:string;method:string;headers:Record<string,string>;fallback_url?:string;fallback_max_bytes?:number};
+export type Ticket = Asset & {upload_url:string;method:string;headers:Record<string,string>;fallback_url?:string;fallback_max_bytes?:number;storage_fallback_url?:string|null};
 export type Pending = {path:string;payload:Record<string,unknown>};
 export const active = (j:Job) => j.status==="queued" || j.status==="in_progress";
 export class ApiError extends Error { constructor(message:string, public status:number, public code?:string){super(message);} }
@@ -84,6 +84,12 @@ export async function uploadImage(file:File,onTicket?:(ticket:Ticket)=>void):Pro
     // Reuse the same owned asset and let the server send the original bytes.
     if(!ticket.upload_url.startsWith("/")){
       const fallback=ticket.fallback_url;
+      if(file.size>(ticket.fallback_max_bytes??0)&&ticket.storage_fallback_url){
+        const storage=await post<Pick<Ticket,"upload_url"|"method"|"headers">>("/uploads/"+ticket.asset_id+"/storage-ticket",{});
+        // Completion verifies the file even if the PUT response is lost or the object already exists.
+        await fetch(storage.upload_url,{method:storage.method,headers:storage.headers,body:file,credentials:"omit"}).catch(()=>undefined);
+        return uploadComplete(ticket.asset_id);
+      }
       if(!fallback||file.size>(ticket.fallback_max_bytes??0))throw new Error("Direct image upload failed. This file is too large for the backup upload. Try a smaller image.");
       try {
         const response=await fetch(fallback,{method:"PUT",headers:{"Content-Type":file.type},body:file,credentials:"same-origin"});

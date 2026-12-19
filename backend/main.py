@@ -19,7 +19,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func, update
 
-from app.config import MOCK, AUTO, LIMITS, SECRET
+from app.config import MOCK, AUTO, REVIEW_GEM_BUDGET, REVIEW_BUDGET_START, SECRET
 from app.db import Session, Project, Asset, Character, Generation, AdmissionLock, initialize_local, now, uid
 from app.catalog import APPROVED_MODELS, catalog
 from app.model_router import route, resolve_model
@@ -39,12 +39,8 @@ logger = logging.getLogger("uvicorn.error")
 @asynccontextmanager
 async def lifespan(_app):
     initialize_local()
-    if not MOCK:
-        for kind in ("manga", "anime"):
-            missing = unavailable_limits(kind)
-            if missing:
-                logger.warning("%s generation is disabled. Configure positive values for %s.",
-                               kind.capitalize(), ", ".join(missing))
+    if not MOCK and REVIEW_GEM_BUDGET <= 0:
+        logger.warning("Paid creation is disabled. Configure a positive REVIEW_GEM_BUDGET.")
     yield
 
 
@@ -238,7 +234,73 @@ def sign_upload(data: UploadInput, request: Request):
         db.add(Asset(id=asset_id, owner=request.state.owner, content_type=data.content_type,
                      size=data.size, url=ticket["url"], expires_at=ticket["url_expires_at"]))
     return {**ticket, "asset_id": asset_id, "fallback_url": f"/api/uploads/{asset_id}",
-            "fallback_max_bytes": fallback_upload_limit()}
+            "fallback_max_bytes": fallback_upload_limit(),
+            "storage_fallback_url": f"/api/uploads/{asset_id}/storage-ticket" if upload_storage() else None}
+
+
+def upload_storage():
+    origin = os.getenv("SUPABASE_URL", "").rstrip("/")
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    if MOCK or not origin or not key:
+        return None
+    bucket = quote(os.getenv("SUPABASE_UPLOAD_BUCKET") or "mangaka-uploads", safe="")
+    return f"{origin}/storage/v1", bucket, {"Authorization": f"Bearer {key}", "apikey": key}
+
+
+def staging_path(asset):
+    return quote(f"{asset.owner}/{asset.id}", safe="/")
+
+
+@app.post("/api/uploads/{asset_id}/storage-ticket")
+def storage_upload_ticket(asset_id: str, request: Request):
+    storage = upload_storage()
+    if not storage:
+        raise HTTPException(503, "Backup image storage is unavailable.")
+    base, bucket, headers = storage
+    with Session() as db:
+        asset = owned_asset(db, request.state.owner, asset_id)
+        if expired(asset.expires_at) or asset.verified_at or asset.size <= fallback_upload_limit():
+            raise HTTPException(409, "This upload is no longer awaiting a file.")
+        path = staging_path(asset)
+        content_type = asset.content_type
+    try:
+        response = httpx.post(f"{base}/object/upload/sign/{bucket}/{path}",
+                              headers={**headers, "x-upsert": "false"}, json={}, timeout=15)
+        response.raise_for_status()
+        signed = response.json()["url"]
+        if not signed.startswith(f"/object/upload/sign/{bucket}/{path}?"):
+            raise ValueError("Unexpected upload URL")
+    except (httpx.HTTPError, KeyError, ValueError):
+        raise HTTPException(503, "Backup image storage is temporarily unavailable.")
+    return {"upload_url": base + signed, "method": "PUT",
+            "headers": {"Content-Type": content_type, "x-upsert": "false"}}
+
+
+def recover_staged_upload(asset_id, owner):
+    storage = upload_storage()
+    if not storage:
+        return False
+    base, bucket, headers = storage
+    with Session() as db:
+        asset = owned_asset(db, owner, asset_id)
+        path, size = staging_path(asset), asset.size
+        if size <= fallback_upload_limit():
+            return False
+    try:
+        with httpx.stream("GET", f"{base}/object/authenticated/{bucket}/{path}",
+                          headers=headers, timeout=60, follow_redirects=False) as response:
+            if response.status_code in {400, 404}:
+                return False
+            response.raise_for_status()
+            raw = bytearray()
+            for chunk in response.iter_bytes():
+                if len(raw) + len(chunk) > size:
+                    raise HTTPException(413, "The image is larger than declared.")
+                raw.extend(chunk)
+        upload_via_backend(asset_id, owner, bytes(raw))
+        return True
+    except httpx.HTTPError:
+        raise HTTPException(503, "Could not retrieve the backup image. Try again.")
 
 
 def upload_via_backend(asset_id, owner, body):
@@ -321,10 +383,26 @@ def asset_metadata(asset):
 
 @app.post("/api/uploads/{asset_id}/complete")
 def complete_upload(asset_id: str, request: Request):
+    owner = request.state.owner
+    try:
+        with Session.begin() as db:
+            asset = owned_asset(db, owner, asset_id)
+            check_asset(asset)
+            return asset_metadata(asset)
+    except HTTPException as error:
+        if error.status_code not in {409, 503} or not recover_staged_upload(asset_id, owner):
+            raise
     with Session.begin() as db:
-        asset = owned_asset(db, request.state.owner, asset_id)
+        asset = owned_asset(db, owner, asset_id)
         check_asset(asset)
-        return asset_metadata(asset)
+        result = asset_metadata(asset)
+        path = staging_path(asset)
+    base, bucket, headers = upload_storage()
+    try:
+        httpx.delete(f"{base}/object/{bucket}/{path}", headers=headers, timeout=10).raise_for_status()
+    except httpx.HTTPError:
+        logger.warning("Could not remove completed staging upload.")
+    return result
 
 
 @app.get("/api/assets/{asset_id}")
@@ -591,41 +669,27 @@ def completed(job, project_id, kind):
     return job
 
 
-def quota_start():
-    if os.getenv("DEMO_LIMIT_WINDOW", "daily") == "review":
-        return os.getenv("DEMO_REVIEW_START", "1970-01-01")
-    return datetime.now(timezone.utc).date().isoformat()
-
-
-def unavailable_limits(kind):
-    label = "IMAGE" if kind == "manga" else "VIDEO"
-    keys = (f"SESSION_DAILY_{label}_LIMIT", f"GLOBAL_DAILY_{label}_LIMIT",
-            "GLOBAL_DAILY_GEM_THRESHOLD")
-    return [key for key in keys if LIMITS[key] <= 0]
-
-
-def reserve(db, owner, kind):
+def reserve(db):
     if MOCK:
         return
-    if unavailable_limits(kind):
+    if REVIEW_GEM_BUDGET <= 0:
         raise HTTPException(503, detail={
             "code": "creation_limits_unconfigured",
-            "message": f"{kind.capitalize()} creation is currently unavailable. The demo's spending limits have not been configured.",
+            "message": "New creations are temporarily unavailable. Please try again later.",
         })
-    today = quota_start()
-    base = select(Generation).where(Generation.origin == "generated", Generation.created_at >= today)
-    # Unknown submissions conservatively block new spending until recovered.
-    if db.scalar(select(func.count()).select_from(select(Generation).where(Generation.origin == "generated", Generation.mage_request_id.is_(None), Generation.status == "queued").subquery())):
+    # Keep admission closed until an accepted paid submission reports its charge.
+    if db.scalar(select(func.count()).select_from(Generation).where(
+        Generation.origin == "generated", Generation.status.in_(["queued", "in_progress"]),
+        (Generation.mage_request_id.is_(None) | (
+            (Generation.created_at >= REVIEW_BUDGET_START) & (Generation.gems_charged <= 0)
+        )),
+    )):
         raise HTTPException(409, "A previous submission is being recovered. Try again shortly.")
-    label = "IMAGE" if kind == "manga" else "VIDEO"
-    scoped = base.where(Generation.type == kind)
-    personal = scoped.join(Project).where(Project.owner == owner)
-    for query, limit in ((scoped, LIMITS[f"GLOBAL_DAILY_{label}_LIMIT"]), (personal, LIMITS[f"SESSION_DAILY_{label}_LIMIT"])):
-        if db.scalar(select(func.count()).select_from(query.subquery())) >= limit:
-            raise HTTPException(429, "The creation allowance has been reached for this period.")
-    spend = db.scalar(select(func.coalesce(func.sum(Generation.gems_charged), 0)).where(Generation.created_at >= today))
-    if spend >= LIMITS["GLOBAL_DAILY_GEM_THRESHOLD"]:
-        raise HTTPException(429, "The creation budget has been reached for this period.")
+    spend = db.scalar(select(func.coalesce(func.sum(Generation.gems_charged - Generation.gems_refunded), 0)).where(
+        Generation.origin == "generated", Generation.created_at >= REVIEW_BUDGET_START,
+    ))
+    if spend >= REVIEW_GEM_BUDGET:
+        raise HTTPException(429, "The shared creation budget has been reached. You can still view and download your previous creations.")
 
 
 def character_members(db, data, parent, owner, supports_portraits=True):
@@ -855,7 +919,7 @@ def create_generation(data, request, kind):
                 raise HTTPException(409, "This submission key was already used.")
             job_id = existing.id
         else:
-            reserve(db, owner, kind)
+            reserve(db)
             instruction, architecture, model_id, config, ref, source, mode, cast = prepare(db, data, kind, owner)
             if kind == "manga":
                 assign_draft_title(db, owned_project(db, owner, data.project_id), instruction)

@@ -3,7 +3,6 @@
 import { useId, useState } from "react";
 import shonenBattle from "../../../tabs/shonen battle.jpg";
 import photoToManga from "../../../tabs/photo to manga.jpg";
-import mecha from "../../../tabs/Mecha.jpg";
 
 export interface FeatureRowItem {
   id: "plain-english" | "consistent-cast" | "branching-edits" | "manga-to-anime" | string;
@@ -13,6 +12,7 @@ export interface FeatureRowItem {
   ctaLabel: string;
   badge?: string;
   imageUrl?: string;
+  videoUrl?: string;
 }
 
 export interface WhyUseSectionProps {
@@ -55,7 +55,8 @@ export const whyUseFeatures: FeatureRowItem[] = [
     body: "Whether you generated your manga here or uploaded your own artwork, turn the full page into a cinematic anime clip—then preview them side by side and download both PNG and MP4.",
     ctaLabel: "Upload Your Manga",
     badge: "Manga → Anime",
-    imageUrl: mecha.src,
+    imageUrl: "/examples/finished-manga.jpg",
+    videoUrl: "/examples/finished-anime.mp4",
   },
 ];
 
@@ -78,11 +79,11 @@ function FeatureVisual({ feature }: { feature: FeatureRowItem }) {
   return (
     <div className="relative isolate min-w-0">
       <div aria-hidden="true" className="how-it-works-glow pointer-events-none absolute -inset-10 -z-10" />
-      <div aria-hidden="true" className="feature-frame relative aspect-[16/10] overflow-hidden rounded-2xl border shadow-lg backdrop-blur-md transition duration-300 motion-safe:hover:-translate-y-0.5">
+      <div aria-hidden={feature.videoUrl ? undefined : true} className="feature-frame relative aspect-[16/10] overflow-hidden rounded-2xl border shadow-lg backdrop-blur-md transition duration-300 motion-safe:hover:-translate-y-0.5">
         <div className="feature-halftone pointer-events-none absolute inset-0" />
         <div className="absolute inset-x-3 top-3 flex items-center justify-between gap-2 sm:inset-x-5 sm:top-5">
           {feature.badge && <span className="feature-badge rounded-full border px-2.5 py-1 text-[10px] font-semibold sm:text-xs">{feature.badge}</span>}
-          <span className="ml-auto rounded-md bg-[var(--surface-raised)] px-2 py-1 text-[10px] font-medium text-[var(--muted)]">Illustrative preview</span>
+          <span className="ml-auto rounded-md bg-[var(--surface-raised)] px-2 py-1 text-[10px] font-medium text-[var(--muted)]">{feature.videoUrl ? "Finished example" : "Illustrative preview"}</span>
         </div>
         <div className="absolute inset-x-4 bottom-4 top-12 sm:inset-x-8 sm:bottom-8 sm:top-16">
           {feature.id === "plain-english" ? (
@@ -117,10 +118,9 @@ function FeatureVisual({ feature }: { feature: FeatureRowItem }) {
               <div className="feature-mini-card flex h-full min-h-0 flex-col rounded-lg border p-1.5 shadow-md sm:p-3"><div className="min-h-0 flex-1"><MangaSample imageUrl={feature.imageUrl} /></div><span className="mt-2 text-center text-[10px] font-semibold sm:text-xs">Manga</span></div>
               <div className="feature-mini-card rounded-lg border p-2.5 shadow-md sm:p-3">
                 <div className="feature-film relative aspect-video overflow-hidden rounded-md border border-[var(--line-strong)]">
-                  <MangaSample imageUrl={feature.imageUrl} crop />
-                  <span className="absolute inset-0 grid place-items-center bg-black/25"><span className="grid h-8 w-8 place-items-center rounded-full bg-[var(--red)] text-[var(--accent-ink)] sm:h-12 sm:w-12"><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" className="h-4 w-4 sm:h-6 sm:w-6"><path d="M8 5v14l11-7z" /></svg></span></span>
+                  {feature.videoUrl ? <video src={feature.videoUrl} poster={feature.imageUrl} controls playsInline preload="none" aria-label="Finished five-second anime example" className="h-full w-full object-contain" /> : <MangaSample imageUrl={feature.imageUrl} crop />}
                 </div>
-                <div className="mt-2 flex items-center gap-2"><span className="h-1 flex-1 rounded-full bg-[var(--line)]"><span className="block h-full w-1/3 rounded-full bg-[var(--red)]" /></span><span className="text-[10px] font-semibold sm:text-xs">MP4</span></div>
+                <div className="mt-2 flex items-center justify-end gap-2"><span className="text-[10px] font-semibold sm:text-xs">MP4</span></div>
               </div>
             </div>
           ) : (

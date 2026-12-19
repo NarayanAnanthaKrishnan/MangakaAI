@@ -6,6 +6,7 @@ const backendOrigin =
 
 const config: NextConfig = {
   poweredByHeader: false,
+  distDir: process.env.PLAYWRIGHT_DIST_DIR || ".next",
   async rewrites() {
     return backendOrigin
       ? [{ source: "/api/:path*", destination: `${backendOrigin}/api/:path*` }]

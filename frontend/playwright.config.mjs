@@ -9,6 +9,6 @@ export default defineConfig({
       url: "http://127.0.0.1:8101/api/health",
       env: { MANGAKA_TEST_MODE: "true", DATABASE_URL: "sqlite:///" + resolve("../playwright.sqlite3").replaceAll("\\","/") },
       reuseExistingServer: false },
-    { command: "npm run dev -- --port 3101", env: { BACKEND_ORIGIN: "http://127.0.0.1:8101" }, url: "http://127.0.0.1:3101", reuseExistingServer: false }
+    { command: "npm run dev -- --port 3101", env: { BACKEND_ORIGIN: "http://127.0.0.1:8101", PLAYWRIGHT_DIST_DIR: ".next-playwright" }, url: "http://127.0.0.1:3101", reuseExistingServer: false }
   ],
 });
