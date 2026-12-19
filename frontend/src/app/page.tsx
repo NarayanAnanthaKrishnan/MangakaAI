@@ -8,6 +8,10 @@ import type { Action, Asset, Catalog, Character, Job, Kind, Mode, Model, ModelPa
 import { CastStrip, CharacterDrawer } from "../components/Cast";
 import type { CastEditor } from "../components/Cast";
 import { ThemeControl } from "../components/ThemeControl";
+import { HowItWorksSection } from "../components/studio/how-it-works-section";
+import { GenreShowcaseSection } from "../components/studio/genre-showcase-section";
+import type { GenreShowcaseItem } from "../components/studio/genre-showcase-section";
+import { WhyUseSection } from "../components/studio/why-use-section";
 import { MangaAtmosphere, MangaSheet, MangaLoadingArt, AnimeLoadingArt } from "../components/StudioEffects";
 
 const styles = [["shonen","Shonen action"],["cozy","Cozy slice of life"],["seinen","Dark seinen"],["classic","Classic B&W"]];
@@ -274,6 +278,23 @@ export default function Studio(){
     return()=>{window.removeEventListener("keydown",keyboard);previous?.focus();};
   },[advanced,history,zoom]);
   const castStrip=<CastStrip characters={currentCast?.characters||[]} activeIds={activeCast} loading={castLoading} error={castError} note={castNote} editingOriginal={action==="edit_prompt"} onToggle={toggleCast} onAdd={()=>setCastEditor({})} onEdit={character=>setCastEditor({character})} onDelete={c=>void removeCharacter(c)} disabled={!ready||busy||uploading} onRetry={()=>{if(projectRef.current)void loadCast(projectRef.current);}}/>;
+  const focusComposer=(focus=true)=>{
+    if(focus)composer.current?.focus({preventScroll:true});
+    composer.current?.scrollIntoView({behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth",block:"center"});
+  };
+  const useGenrePrompt=(item:GenreShowcaseItem)=>{
+    setDraft(old=>({...old,prompt:item.prompt,style:item.stylePreset??old.style}));
+    focusComposer();
+  };
+  const useFeature=(id:string)=>{
+    if(id==="consistent-cast"){
+      focusComposer(false);
+      if(!uploading&&!busy&&kind!=="anime"&&action!=="edit_prompt")referenceInput.current?.click();
+    }else if(id==="manga-to-anime"){
+      focusComposer(false);
+      if(ready&&!uploading&&!busy)mangaInput.current?.click();
+    }else if(id==="plain-english"||id==="branching-edits")focusComposer();
+  };
   const composerBlock=<form className="composer" onSubmit={submit}>
     {target&&<div className="target-bar"><span>{action==="refine"?"Refining":"Editing"} {kind} · {label(target.model_id)}</span><button type="button" aria-label="Cancel editing" onClick={()=>{setTarget(null);setAction("create");setKind("manga");setDraft(old=>({...old,prompt:""}));}}>×</button></div>}
     <label className="sr-only" htmlFor="story-prompt">{action==="refine"?"What would you like to change?":action==="edit_prompt"?"Edit the original story":"What story do you want to create?"}</label>
@@ -289,6 +310,9 @@ export default function Studio(){
     <main className={workspace?"workspace":"welcome"}>
       {error&&<div className="error-banner" role="alert">{error}<button aria-label="Dismiss error" onClick={()=>setError("")}>×</button>{read<Pending|null>("mangaka-pending",null)&&<button onClick={()=>void recover()}>Recover submission</button>}</div>}
       {!workspace?<><section className="hero" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const file=e.dataTransfer.files[0];if(file)void upload(file,true);}}><div className="eyebrow"><span/> MANGA TO ANIME STUDIO <span/></div><h1>Your story,<br/><em>in motion.</em></h1><p>Turn an idea into manga, then bring it to life as anime.</p>{composerBlock}{project&&<div className="welcome-cast">{castStrip}</div>}<div className="chips">{styles.map(([value,name])=><button key={value} aria-pressed={draft.style===value} className={draft.style===value?"chip selected":"chip"} onClick={()=>setDraft(old=>({...old,style:old.style===value?"":value}))}>{name}</button>)}</div><div className="upload-or"><span/>or<span/></div><button className="upload-link" disabled={!ready||uploading||busy} onClick={()=>mangaInput.current?.click()}>↑ Upload your own manga</button><div className="sample-prompts">{examples.map((p,i)=><button key={p} onClick={()=>setDraft(old=>({...old,prompt:p}))}>{["Rainy evening","Forest adventure","Late-night ramen"][i]} ↗</button>)}</div></section>
+      <HowItWorksSection onCtaClick={()=>composer.current?.focus()}/>
+      <GenreShowcaseSection onUsePrompt={useGenrePrompt}/>
+      <WhyUseSection onAction={useFeature}/>
       </>:<>
       <div className="workspace-title"><div><span className="eyebrow">YOUR STUDIO</span><h1>{project?.title}</h1></div><button className="outline" disabled={uploading||busy||working} onClick={()=>mangaInput.current?.click()}>↑ Upload manga</button></div>
       {castStrip}

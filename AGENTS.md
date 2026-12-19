@@ -6,7 +6,7 @@
 - Live application uses Mage and PostgreSQL. Test fixtures use isolated SQLite only. A completed direct-upload manga exists, the database is at migration 0004_optional_portraits, and spending limits are configured.
 - Observed 720p/10s Melon Pro charges: 1,050 Gems without audio (four completed jobs) and 1,129 Gems with generate_audio=true (two completed jobs). The difference is 79 Gems, about 7.5%. Output audio-track inspection remains pending.
 - Supabase Storage credentials are present. No durable character asset copy is recorded yet; validate private bucket configuration and copying before relying on persistence.
-- Latest regression verification: 17 backend tests and frontend TypeScript passed. Production build previously compiled but could not finish in the restricted environment. Browser E2E and Vercel deployment remain pending.
+- Latest regression verification: 17 backend tests previously passed; frontend TypeScript and the full production build passed after allowing worker spawning. The production preview rendered the new Welcome guide and genre carousel. Browser E2E and Vercel deployment remain pending.
 - Initial-composer Cast supports a description, portrait, or both; next phase is release hardening. Existing story history, original cast snapshots, upload recovery, audio controls, and budget safeguards must be preserved.
 
 The checkpoints below record implementation history. Use this latest checkpoint and the live-only decision when older entries describe an earlier state.
@@ -173,3 +173,27 @@ Both generation endpoints include character_ids on first creation and new refine
 Verification includes backend regression coverage for description-only, portrait-only and mixed Cast before first manga, exact Mage payload reference ordering, text-only Custom fallback, explicit portrait removal/replacement, preserved historical snapshots, refinement and description-only anime capacity. A browser regression is added for saving, toggling and restoring a description-only character before the first manga. SQLite migration verification preserved an existing portrait record and accepted a null portrait.
 
 All 17 backend tests and the frontend typecheck passed. Migration 0004_optional_portraits was applied to the configured PostgreSQL database, and Alembic reports the new head with no pending schema changes. Browser regression syntax passed; running Playwright remains blocked by the unavailable offline dependency (ENOTCACHED). No paid Mage requests were submitted. Restart an older running Python backend to load the new behavior.
+
+## Welcome How It Works section
+
+`frontend/src/components/studio/how-it-works-section.tsx` exports `HowItWorksSection` with an optional `onCtaClick` callback. The welcome screen renders the four-step guide below the composer, including an asymmetric desktop grid, sticky introduction, frosted theme-aware cards, and a mobile stack. The CTA focuses the current prompt without creating a project or altering the draft. The existing Georgia display and local Geist UI fonts are reused. Styling follows the `data-theme` preference, system fallback, and reduced-motion rules.
+
+Frontend typecheck and production bundle compilation passed. The production TypeScript worker remains blocked by `spawn EPERM`. A Playwright regression covers the sticky/mobile layouts, theme surfaces, and CTA draft preservation; execution remains pending because `@playwright/test` is unavailable. No backend or paid generation changes were required.
+
+## Welcome genre showcase
+
+`frontend/src/components/studio/genre-showcase-section.tsx` exports the typed `GenreShowcaseSection`, `GenreShowcaseItem`, props and five seed items. The Welcome screen mounts it immediately below How It Works. Desktop and mobile use a single thumbnail tab strip and centered scroll-snap cards with keyboard, touch, mouse drag and arrow navigation. Try this prompt updates the current draft and matching style, scrolls to the composer and focuses it; Copy prompt uses the Clipboard API with temporary feedback. Photo to manga indicates that a reference photo is needed.
+
+The user supplied five manga pages in `frontend/tabs/` for Photo to manga, Shonen battle, Shojo romance, Horror and Mecha. Static imports supply both tab thumbnails and a softly blurred slide background with a sharp, uncropped manga page and a responsive gradient over the prompt. Invalid image URLs fall back to the labeled halftone illustration. The carousel uses the shared theme, Geist/Georgia typography, reduced motion and no new dependencies. Frontend TypeScript passed after artwork integration.
+
+Verification: `npx tsc --noEmit` and the full Next.js production build passed after allowing worker spawning. The production preview returned HTTP 200 and rendered all five genre names and actions. A Playwright regression covers navigation, copy feedback, theme and mobile prompt selection; it remains unexecuted because `@playwright/test` is unavailable. Browser access was unavailable and the native Chrome preview was not approved. No paid generation was submitted.
+
+The genre showcase now automatically advances and loops every 4.5 seconds while visible. Autoplay pauses on hover, keyboard focus, scrolling or drag, hidden tabs, and reduced motion. The user can pause or resume rotation explicitly. A Playwright regression covers autoplay, playback and reduced motion. TypeScript, test syntax, and the full production build passed before the artwork integration; interactive test execution remains pending.
+
+## Welcome Why Try Mangaka AI section
+
+`frontend/src/components/studio/why-use-section.tsx` exports `WhyUseSection`, its typed feature data and optional action callback. The Welcome screen renders it directly below Genre Showcase. The four editorial rows alternate visual and copy columns at desktop widths, stack copy first on mobile, and use the existing theme tokens, fonts, ambient vermilion highlight and reduced-motion rules. Studio illustrations reuse the supplied manga pages in `frontend/tabs/`, with clearly labeled illustrative frames and wireframe fallbacks for failed or absent images.
+
+The prompt CTAs focus the current textarea without replacing the draft. The reference and manga-upload CTAs initiate the existing file-picker inputs under the same readiness/busy restrictions as the composer. All scroll to the composer with reduced-motion support. No additional dependencies, backend changes, or paid generation are required.
+
+TypeScript, test syntax, full production build, static HTML section order and theme-token contrast checks passed. Playwright coverage for alternating rows, mobile stacking, both themes, prompt focus, draft preservation and the existing file pickers is authored; browser execution remains pending because `@playwright/test` is unavailable.

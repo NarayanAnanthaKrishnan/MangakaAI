@@ -133,3 +133,33 @@ The presentation uses a local Geist variable font (OFL) and an editorial Georgia
 A description-only character is immediately available in the Cast and is included in the first manga prompt when active. Portraits can be added, replaced, or removed later. The backend forwards existing portraits as image references, adds the written traits to the prompt, and counts only used portraits against the model reference limit. Custom models without portrait support use available descriptions after confirmation; portrait-only characters require a compatible model or exclusion. Existing generation snapshots preserve the original details and media usage. Creating or editing these characters consumes no Gems.
 
 Alembic migration `0004_optional_portraits` makes the character image URL nullable and has been applied to the configured development PostgreSQL database. Existing portrait records remain valid. All 17 backend tests and frontend typecheck pass; browser execution remains pending. Restart the Python backend after updating so the new Character API is loaded.
+
+### How your story comes to life
+
+The welcome screen includes a four-step guide beneath the composer, covering ideas or manga uploads, optional Cast, refinements, and animation/downloads. Its introduction stays sticky beside the numbered cards on large screens and stacks above them on smaller screens. The section uses the existing Light and Dark theme palette, Geist and editorial serif typography, and reduced-motion preferences. Start Your Story returns focus to the composer and preserves the current draft.
+
+Frontend typechecking and the full production build pass with worker-spawn access. The Playwright layout, theme, and CTA regression requires the unavailable `@playwright/test` dependency.
+
+### Genre showcase
+
+The welcome screen's genre carousel follows How It Works. Select a thumbnail tab, use the arrows, or swipe/drag the scroll-snap track. Try this prompt fills the current composer, applies the associated style, and returns focus to the prompt. Copy prompt copies the full instruction independently, with temporary success or failure feedback. Photo to manga includes a reminder to attach a reference photo. All five user-provided manga examples from `frontend/tabs/` appear in the thumbnails and slide artwork.
+
+The slideshow advances to the next genre every 4.5 seconds while visible and loops back to the first slide. It pauses while hovering over or focusing the carousel, during swipe/drag navigation, when the browser tab is hidden, or when the user enables reduced motion. A Pause slideshow / Play slideshow control is available for manual playback.
+
+To add or replace genre art, place PNG files in `frontend/public/examples/genres/` using these filenames and set the matching `imageUrl` in `genreShowcaseItems` in `frontend/src/components/studio/genre-showcase-section.tsx` to `/examples/genres/<filename>`. The five existing JPG files are imported directly from `frontend/tabs/`.
+
+- `photo-to-manga.png`
+- `shonen-battle.png`
+- `shojo-romance.png`
+- `horror.png`
+- `mecha.png`
+
+Missing or failed image URLs use the illustrated halftone placeholders. No additional dependencies or paid generations are required. `npx tsc --noEmit` and the complete production build passed with worker-spawn access, and the production preview returned HTTP 200 with all five genre names and actions. Playwright interaction coverage is authored, but browser verification is pending because the browser access host and test dependency were unavailable.
+
+### Why Try Mangaka AI
+
+Four alternating editorial feature rows follow the genre carousel. They introduce plain-English Auto Mode, consistent Cast references, versioned refinements, and full-page manga animation. Each row pairs the supplied copy with a theme-aware studio illustration using the existing manga artwork from `frontend/tabs/`. The frames are labeled illustrative previews; missing image URLs fall back to manga-panel wireframes. The desktop split alternates sides, while smaller screens stack the copy above its visual.
+
+Pitch a Scene and Try a Quick Prompt focus the existing composer and preserve its draft. Add a Reference and Upload Your Manga open the existing image-picker flows when available. All four actions scroll back to the composer, respect reduced motion, and create no paid request on their own.
+
+`npx tsc --noEmit` and the full production build passed. Static HTML checks confirmed the section order, rows, CTA labels and responsive order classes. Theme-token contrast checks passed in Light and Dark. The added Playwright layout, theme, focus and file-picker regression is syntax-checked; browser execution is pending because `@playwright/test` is unavailable.

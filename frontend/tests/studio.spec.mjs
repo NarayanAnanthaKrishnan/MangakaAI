@@ -1,6 +1,123 @@
 ﻿import { test, expect } from "@playwright/test";
 import { resolve } from "node:path";
 
+test("why try features alternate, stack and open the existing composer controls", async ({page}) => {
+  await page.setViewportSize({width:1280,height:900});
+  await page.addInitScript(()=>localStorage.setItem("mangaka-theme","light"));
+  await page.goto("/");
+  const section=page.getByRole("region",{name:"Why Try Mangaka AI"});
+  const rows=section.getByRole("article");
+  await expect(rows).toHaveCount(4);
+  for(let index=0;index<4;index++){
+    const [copy,visual]=await rows.nth(index).evaluate(row=>Array.from(row.children).map(child=>child.getBoundingClientRect().left));
+    expect(index%2===0?copy<visual:copy>visual).toBe(true);
+  }
+  const frame=rows.first().locator(".feature-frame");
+  const light=await frame.evaluate(el=>getComputedStyle(el).backgroundColor);
+  await page.getByLabel("Appearance",{exact:true}).click();
+  await page.getByRole("button",{name:"Dark",exact:true}).click();
+  await expect.poll(()=>frame.evaluate(el=>getComputedStyle(el).backgroundColor)).not.toBe(light);
+  await page.setViewportSize({width:390,height:844});
+  for(let index=0;index<4;index++){
+    const [copy,visual]=await rows.nth(index).evaluate(row=>Array.from(row.children).map(child=>child.getBoundingClientRect().top));
+    expect(copy).toBeLessThan(visual);
+  }
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390);
+  const prompt=page.getByLabel("What story do you want to create?");
+  await prompt.fill("A saved draft");
+  await section.getByRole("button",{name:"Pitch a Scene"}).click();
+  await expect(prompt).toBeFocused();
+  await section.getByRole("button",{name:"Try a Quick Prompt"}).click();
+  await expect(prompt).toBeFocused();
+  await expect(prompt).toHaveValue("A saved draft");
+  await expect(page.getByRole("button",{name:"Upload your own manga"})).toBeEnabled();
+  for(const [label,index] of [["Add a Reference",0],["Upload Your Manga",1]]){
+    const chooser=page.waitForEvent("filechooser");
+    await section.getByRole("button",{name:label,exact:true}).click();
+    const input=(await chooser).element();
+    expect(await input.evaluate(el=>Array.from(document.querySelectorAll('input[type="file"]')).indexOf(el))).toBe(index);
+  }
+});
+
+test("genre slideshow advances automatically and respects playback and motion preferences", async ({page}) => {
+  await page.goto("/");
+  const section=page.getByRole("region",{name:"Every Genre in Between"});
+  await section.locator(".genre-track").scrollIntoViewIfNeeded();
+  const first=section.getByRole("tab",{name:"Photo to manga"});
+  const second=section.getByRole("tab",{name:"Shonen battle"});
+  await expect(first).toHaveAttribute("aria-selected","true");
+  await expect(second).toHaveAttribute("aria-selected","true",{timeout:6500});
+  await section.getByRole("button",{name:"Pause slideshow"}).click();
+  await page.waitForTimeout(5000);
+  await expect(second).toHaveAttribute("aria-selected","true");
+  await section.getByRole("button",{name:"Play slideshow"}).click();
+  await expect(section.getByRole("tab",{name:"Shojo romance"})).toHaveAttribute("aria-selected","true",{timeout:6500});
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await expect(section.getByRole("button",{name:"Pause slideshow"})).toHaveCount(0);
+  await page.waitForTimeout(5000);
+  await expect(section.getByRole("tab",{name:"Shojo romance"})).toHaveAttribute("aria-selected","true");
+});
+
+test("genre showcase navigates, copies and applies prompts on desktop and mobile", async ({page,context}) => {
+  await context.grantPermissions(["clipboard-read","clipboard-write"]);
+  await page.setViewportSize({width:1280,height:900});
+  await page.addInitScript(()=>localStorage.setItem("mangaka-theme","light"));
+  await page.goto("/");
+  const section=page.getByRole("region",{name:"Every Genre in Between"});
+  const tabs=section.getByRole("tab");
+  await expect(tabs).toHaveCount(5);
+  await section.getByRole("tab",{name:"Shonen battle"}).click();
+  await expect(section.getByRole("tab",{name:"Shonen battle"})).toHaveAttribute("aria-selected","true");
+  await expect.poll(()=>section.locator(".genre-slide[data-active=true]").evaluate(el=>{
+    const outer=el.parentElement.getBoundingClientRect(),inner=el.getBoundingClientRect();
+    return Math.abs(inner.left+inner.width/2-outer.left-outer.width/2);
+  })).toBeLessThan(3);
+  await section.getByRole("button",{name:"Show more"}).click();
+  await expect(section.getByRole("button",{name:"Show less"})).toBeVisible();
+  await section.getByRole("button",{name:"Copy prompt"}).click();
+  await expect(section.getByRole("button",{name:"Copied"})).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>navigator.clipboard.readText())).toContain("Shonen manga page: a white-haired hero");
+  await expect(section.getByRole("button",{name:"Copy prompt"})).toBeVisible({timeout:4000});
+  const light=await tabs.first().evaluate(el=>getComputedStyle(el).backgroundColor);
+  await page.getByLabel("Appearance",{exact:true}).click();
+  await page.getByRole("button",{name:"Dark",exact:true}).click();
+  await expect.poll(()=>tabs.first().evaluate(el=>getComputedStyle(el).backgroundColor)).not.toBe(light);
+  await page.setViewportSize({width:390,height:844});
+  await section.getByRole("tab",{name:"Horror"}).click();
+  await section.getByRole("button",{name:"Next genre"}).click();
+  await expect(section.getByRole("tab",{name:"Mecha"})).toHaveAttribute("aria-selected","true");
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390);
+  await section.getByRole("button",{name:"Try this prompt"}).click();
+  const prompt=page.getByLabel("What story do you want to create?");
+  await expect(prompt).toBeFocused();
+  await expect(prompt).toHaveValue("Mecha manga splash page: a battle-scarred giant robot kneels in a ruined coastal city at dawn with its pilot standing on its palm, cockpit close-up below.");
+  await expect(page.getByRole("button",{name:"Shonen action",exact:true})).toHaveAttribute("aria-pressed","true");
+});
+
+test("welcome steps respond to theme and layout and return focus to the composer", async ({page}) => {
+  await page.setViewportSize({width:1280,height:900});
+  await page.addInitScript(()=>localStorage.setItem("mangaka-theme","light"));
+  await page.goto("/");
+  const section=page.getByRole("region",{name:"How Your Story Comes to Life"});
+  const intro=section.getByRole("heading",{level:2}).locator("..");
+  const cards=section.getByRole("listitem");
+  await expect(cards).toHaveCount(4);
+  await expect(intro).toHaveCSS("position","sticky");
+  const lightBackground=await cards.first().evaluate(el=>getComputedStyle(el).backgroundColor);
+  await page.getByLabel("Appearance",{exact:true}).click();
+  await page.getByRole("button",{name:"Dark",exact:true}).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
+  await expect.poll(()=>cards.first().evaluate(el=>getComputedStyle(el).backgroundColor)).not.toBe(lightBackground);
+  await page.setViewportSize({width:390,height:844});
+  await expect(intro).toHaveCSS("position","relative");
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390);
+  const prompt=page.getByLabel("What story do you want to create?");
+  await prompt.fill("My draft story");
+  await section.getByRole("button",{name:"Start Your Story"}).click();
+  await expect(prompt).toBeFocused();
+  await expect(prompt).toHaveValue("My draft story");
+});
+
 test("create, animate, refine and restore a story", async ({page}) => {
   await page.goto("/");
   await page.getByLabel("What story do you want to create?").fill("A cat watching rain");
