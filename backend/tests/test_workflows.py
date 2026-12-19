@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 test_db = Path(__file__).parents[2] / ("test-" + uuid4().hex + ".sqlite3")
 os.environ["DATABASE_URL"] = "sqlite:///" + test_db.as_posix()
 os.environ["MANGAKA_TEST_MODE"] = "true"
+os.environ["AUTO_VIDEO_DURATION"] = "8"
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
 from main import app
@@ -684,3 +685,132 @@ def test_benchmark_catalog_auto_format_and_custom_quality(client):
             assert db.get(Generation,response.json()["id"]).submitted_config["resolution"] == resolution
     assert client.post("/api/generations/anime",json={**custom,"model_params":{"resolution":"4K"}}).status_code == 422
     assert client.post("/api/generations/anime",json={**custom,"architecture":"seedance","model_id":"seedance-2.5"}).status_code == 422
+
+def test_polished_catalog_and_prompts(client):
+    from app.prompts import manga_prompt, anime_prompt, with_audio_cue, LEGACY_AUDIO_CUE
+    from app.catalog import normalize, fixture
+
+    for style in (None, "shonen", "cozy", "seinen", "classic"):
+        prompt = manga_prompt("A lantern festival", style)
+        assert "legible English" in prompt
+        assert ("full-color" in prompt) == (style != "classic")
+    assert "original panel layout" in manga_prompt("Change the light", refine=True, uploaded=True)
+    assert "Story language: French." in manga_prompt("Captions in French")
+    assert "full-color" not in manga_prompt("Draw in black-and-white")
+    assert "monochrome" in manga_prompt("Draw in black-and-white")
+    assert "English" in anime_prompt("", editing=True)
+    assert with_audio_cue("Story" + LEGACY_AUDIO_CUE, False) == "Story"
+    assert "dialogue in the pinned story language" in with_audio_cue("Story", True)
+    for durations, expected in [(["3", "12", "10"], "10"), (["3", "12"], "12"), (["8", "5"], "8")]:
+        item = fixture("melon", "Melon", "video", ["melon-pro"])
+        item["options"]["duration"] = durations
+        item["input_schema"]["properties"]["duration"]["enum"] = durations
+        assert normalize({"architectures": [item]})[0]["defaults"]["duration"] == expected
+    models = client.get("/api/models").json()["models"]
+    assert len({m["description"] for m in models}) == 13
+    assert all(m["estimates"] for m in models)
+
+def test_story_thumbnail_follows_available_owned_manga(client):
+    project = new_project(client)
+    def thumbnail():
+        return client.get("/api/projects").json()["projects"][0]["thumbnail_url"]
+    assert thumbnail() is None
+    def page(prompt):
+        response = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": prompt})
+        return finish(client, response.json())
+    first = page("Sunrise")
+    second = page("Nightfall")
+    with Session.begin() as db:
+        expired_page = db.get(Generation, second["id"])
+        expired_page.output_url = "/second-image"
+    assert thumbnail() == "/second-image"
+    with Session.begin() as db:
+        db.get(Generation, second["id"]).expires_at = (datetime.now(timezone.utc)-timedelta(days=1)).isoformat()
+    assert thumbnail() == first["output_url"]
+    with TestClient(app) as visitor:
+        assert visitor.get("/api/projects").json()["projects"] == []
+
+
+def test_language_palette_and_audio_follow_source(client):
+    from app.prompts import story_language
+    assert story_language("एक बिल्ली") == "Hindi"
+    assert story_language("Ek ladki baarish mein chal rahi hai") == "Hindi"
+    assert story_language("A cat is sleeping in Japanese gardens near the river") == "English"
+    assert story_language("Un gato mira la lluvia desde la ventana.") == "Spanish"
+    pid = new_project(client)
+    body = {"project_id": pid, "user_prompt": "बारिश में एक छोटी बच्ची अपनी माँ को ढूँढ रही है।", "style": "seinen"}
+    manga = finish(client, client.post("/api/generations/manga", json=body).json())
+    assert "legible Hindi" in manga["model_prompt"] and "muted" in manga["model_prompt"]
+    change = client.post("/api/generations/manga", json={**body, "action": "refine",
+                         "parent_id": manga["id"], "user_prompt": "Add rain"}).json()
+    assert "legible Hindi" in change["model_prompt"] and "Keep the source palette" in change["model_prompt"]
+    assert "full-color" not in change["model_prompt"]
+    anime = client.post("/api/generations/anime", json={"project_id": pid, "source_manga_id": manga["id"]}).json()
+    assert "Story language: Hindi." in anime["model_prompt"] and "pinned story language" in anime["model_prompt"]
+    assert "English" not in anime["model_prompt"]
+
+
+def test_shared_balance_is_capped_and_handles_provider_outage(client, monkeypatch):
+    import main
+    from mage_space import MageError
+    class Account:
+        def get(self):
+            return {"gems": {"balance": 120}}
+    class Provider:
+        account = Account()
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+    monkeypatch.setattr(main, "MOCK", False)
+    monkeypatch.setattr(main, "Mage", lambda **kwargs: Provider())
+    monkeypatch.setattr(main, "review_spend", lambda db: 10)
+    monkeypatch.setattr(main, "REVIEW_GEM_BUDGET", 100)
+    assert client.get("/api/balance").json() == {"remaining_gems": 90}
+    def offline(self):
+        raise MageError("offline")
+    monkeypatch.setattr(Account, "get", offline)
+    assert client.get("/api/balance").json() == {"remaining_gems": None}
+
+def test_reanimate_from_manga_without_video_input(client):
+    project = new_project(client)
+    manga = create_manga(client, project)
+    character = client.post(f"/api/projects/{project}/characters", json={
+        "name": "Rain cat", "description": "Small orange cat", "source_generation_id": manga["id"]}).json()
+    original = finish(client, client.post("/api/generations/anime", json={
+        "project_id": project, "source_manga_id": manga["id"], "character_ids": [character["id"]]}).json())
+    path = f'/api/generations/{original["id"]}/reanimate'
+    body = {"prompt": "Closer camera framing", "generate_audio": False,
+            "idempotency_key": "reanimate-manga-page-001"}
+    response = client.post(path, json=body)
+    assert response.status_code == 202, response.text
+    cut = response.json()
+    assert client.post(path, json=body).json()["id"] == cut["id"]
+    assert cut["parent_id"] == manga["id"] and cut["source_manga_id"] == manga["id"]
+    assert cut["user_prompt"] == "Closer camera framing" and cut["action"] == "reanimate"
+    with Session() as db:
+        saved = db.get(Generation, cut["id"])
+        assert saved.submitted_config["image"] == manga["output_url"]
+        assert "videos" not in saved.submitted_config
+        assert saved.submitted_config["audio"] is False
+        assert "audio" not in saved.submitted_config["prompt"].lower()
+        assert saved.idempotency_key != db.get(Generation, original["id"]).idempotency_key
+        assert saved.character_snapshot_json["members"][0]["name"] == "Rain cat"
+    cut = finish(client, cut)
+    assert original["id"] != cut["id"]
+    other = client.post(path, json={**body, "prompt": "Slower camera", "generate_audio": True,
+                                    "idempotency_key": "reanimate-manga-page-002"})
+    assert other.status_code == 202, other.text
+    assert other.json()["parent_id"] == manga["id"]
+    assert "pinned story language" in other.json()["model_prompt"]
+    custom = client.post(path, json={"prompt": "A quieter cut", "selection_mode": "custom",
+        "architecture": "melon", "model_id": "melon-pro", "duration": "10",
+        "resolution": "720p", "aspect_ratio": "16:9", "generate_audio": False,
+        "idempotency_key": "reanimate-manga-page-004"})
+    assert custom.status_code == 202, custom.text
+    assert custom.json()["model_params_json"]["duration"] == "10"
+    with Session() as db:
+        config = db.get(Generation, custom.json()["id"]).submitted_config
+        assert config["image"] == manga["output_url"] and "videos" not in config
+    assert client.post(path, json={**body, "resolution": "4K",
+                                    "idempotency_key": "reanimate-manga-page-003"}).status_code == 422
+    with TestClient(app) as stranger:
+        assert stranger.post(path, json=body).status_code in {404, 422}

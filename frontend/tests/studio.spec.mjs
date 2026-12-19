@@ -143,9 +143,9 @@ test("create, animate, refine and restore a story", async ({page}) => {
   await page.getByRole("button",{name:"Bring to life"}).click();
   await page.reload();
   await expect(page.getByLabel("Anime preview")).toBeVisible({timeout:25000});
-  await page.getByRole("button",{name:"Refine",exact:true}).first().click();
+  await page.getByRole("button",{name:"Change this page",exact:true}).first().click();
   await page.getByLabel("What would you like to change?").fill("More rain");
-  await page.locator("form.composer").getByRole("button",{name:"Refine"}).click();
+  await page.locator("form.composer").getByRole("button",{name:"Change this page"}).click();
   await expect(page.getByRole("button",{name:"Previous manga version"})).toBeEnabled({timeout:15000});
 });
 
@@ -331,4 +331,186 @@ test("Auto formats persist and Custom offers only benchmark models", async ({pag
   const videoRequest=page.waitForRequest(r=>r.url().endsWith("/api/generations/anime")&&r.method()==="POST");
   await page.getByRole("button",{name:"Bring to life"}).click();
   expect((await videoRequest).postDataJSON().model_params.aspect_ratio).toBe("9:16");
+});
+
+test("startup, estimates, history and responsive preview bounds", async ({page}) => {
+  test.setTimeout(90000);
+  await page.route("**/api/balance", route=>route.fulfill({json:{remaining_gems:4321}}));
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  await page.route("**/api/health",async route=>{await gate;await route.continue();});
+  await page.goto("/",{waitUntil:"domcontentloaded"});
+  await expect(page.getByRole("status",{name:""}).filter({hasText:"Loading your studio"})).toBeVisible();
+  release();
+  await page.getByRole("button",{name:"My stories"}).click();
+  await expect(page.getByText("Stories you make will live here")).toBeVisible();
+  await page.getByLabel("Close stories").click();
+  await expect(page.getByRole("button",{name:"Create manga"})).toHaveAttribute("title","~76 Gems");
+
+  await page.getByLabel("What story do you want to create?").fill("Two lanterns at dusk");
+  await page.getByRole("button",{name:"Create manga"}).click();
+  await expect(page.getByRole("button",{name:"Bring to life"})).toBeEnabled({timeout:15000});
+  await page.getByRole("button",{name:"Bring to life"}).click();
+  await expect(page.getByLabel("Anime preview")).toBeVisible({timeout:25000});
+  await page.getByRole("button",{name:"Choose models"}).click();
+  await expect(page.getByLabel("Video duration")).toHaveValue("10");
+  for (const ratio of ["16:9","1:1","3:4","9:16"]) {
+    await page.getByLabel("Image aspect ratio").selectOption(ratio);
+    await page.getByLabel("Video aspect ratio").selectOption(ratio);
+  }
+  await page.getByLabel("Image resolution").selectOption("2K");
+  await page.getByLabel("Video resolution").selectOption("720p");
+  await page.getByLabel("Audio",{exact:true}).check();
+  const videoEstimate=page.locator(".model-section").last().locator(".drawer-estimate");
+  await expect(videoEstimate).toHaveText("~2,226 Gems");
+  await page.getByLabel("Video duration").selectOption("5");
+  await expect(videoEstimate).toHaveText("~1,113 Gems");
+  await page.getByLabel("Video resolution").selectOption("1080p");
+  await expect(videoEstimate).toHaveText("from ~1,113 Gems");
+  await page.getByLabel("Video model").selectOption("melon/melon-pro");
+  await page.getByLabel("Video resolution").selectOption("720p");
+  await expect(videoEstimate).toHaveText("~1,050 Gems");
+  await page.getByLabel("Video model").selectOption("lemon/lemon-2");
+  await page.getByLabel("Video resolution").selectOption("720p");
+  await page.getByLabel("Audio",{exact:true}).check();
+  await page.getByRole("button",{name:"Done",exact:true}).click();
+  for (const button of await page.locator(".preview-manga .preview-actions button[title]").all()) {
+    await expect(button).toHaveAttribute("title",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
+  }
+  await expect(page.locator(".preview-manga > .primary.full")).toHaveAttribute("title","~2,226 Gems");
+  // Supply actual portrait, square and landscape media to the mounted viewers.
+  for (const [w,h] of [[16,9],[1,1],[3,4],[9,16]]) {
+    await page.evaluate(async ([w,h])=>{
+      const canvas=document.createElement("canvas");
+      canvas.width=w*40;canvas.height=h*40;
+      const ctx=canvas.getContext("2d");
+      const video=document.querySelector(".media-frame video");
+      const image=document.querySelector(".media-frame img");
+      video.srcObject?.getTracks().forEach(track=>track.stop());
+      video.srcObject=canvas.captureStream(10);
+      video.muted=true;
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      await video.play();
+      image.src=canvas.toDataURL();
+      await image.decode();
+    },[w,h]);
+    await expect.poll(()=>page.locator(".media-frame video").evaluate(v=>v.videoWidth/v.videoHeight)).toBeCloseTo(w/h);
+    for (const media of await page.locator(".media-frame img,.media-frame video").all()) {
+      const bounds=await media.evaluate(el=>{
+        const frame=el.closest(".media-frame").getBoundingClientRect(), box=el.getBoundingClientRect();
+        return {fit:getComputedStyle(el).objectFit,width:box.width,height:box.height,frameWidth:frame.width,frameHeight:frame.height};
+      });
+      expect(bounds.fit).toBe("contain");
+      expect(bounds.width).toBeLessThanOrEqual(bounds.frameWidth+1);
+      expect(bounds.height).toBeLessThanOrEqual(bounds.frameHeight+1);
+    }
+  }
+  await page.getByRole("button",{name:"Change this page",exact:true}).first().click();
+  await page.getByLabel("What would you like to change?").fill("More rain");
+  await expect(page.locator(".conversation .composer-submit")).toHaveAttribute("title",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
+  for (const width of [390,1200,1280,1366,1440]) {
+    await page.setViewportSize({width,height:850});
+    const footer=page.locator(".conversation .composer-footer");
+    const action=await footer.locator(".composer-action").boundingBox();
+    const composer=await page.locator(".conversation .composer").boundingBox();
+    expect(action.x+action.width).toBeLessThanOrEqual(composer.x+composer.width+1);
+    expect(action.x+action.width).toBeGreaterThan(composer.x+composer.width-30);
+    for (const theme of ["light","dark"]) {
+      await page.emulateMedia({colorScheme:theme});
+      for (const node of await page.locator(".preview-card,.composer-submit,.version-nav,.media-frame video,.media-frame img").all()) {
+        const box=await node.boundingBox();
+        expect(box.x).toBeGreaterThanOrEqual(-1);
+        expect(box.x+box.width).toBeLessThanOrEqual(width+1);
+      }
+    }
+  }
+  await page.getByRole("button",{name:"New story"}).click();
+  await expect(page.getByText("Your anime is ready!")).toHaveCount(0);
+  await page.getByRole("button",{name:"My stories"}).click();
+  await expect(page.locator(".story-row img")).toBeVisible();
+});
+
+test("switching stories while a completion poll is in flight keeps the destination quiet",async ({page})=>{
+  await openStudio(page);
+  let finishPoll;
+  let pollStarted;
+  const held=new Promise(resolve=>{finishPoll=resolve;});
+  const started=new Promise(resolve=>{pollStarted=resolve;});
+  await page.route("**/api/generations/*",async route=>{
+    if(route.request().method()!=="GET"||route.request().url().endsWith("/active"))return route.continue();
+    const result=await route.fetch();
+    const job=await result.json();
+    pollStarted();
+    await held;
+    await route.fulfill({response:result,json:{...job,status:"completed",output_url:"/examples/finished-manga.jpg"}});
+  });
+  await page.getByLabel("What story do you want to create?").fill("First story");
+  await page.getByRole("button",{name:"Create manga"}).click();
+  await started;
+  await page.getByRole("button",{name:"New story"}).click();
+  await page.locator('input[type="file"]').nth(1).setInputFiles(resolve("../backend/media/mock.png"));
+  await expect(page.getByRole("button",{name:"Bring to life"})).toBeEnabled();
+  const received=page.waitForResponse(r=>r.request().method()==="GET"&&r.url().includes("/api/generations/")&&!r.url().endsWith("/active"));
+  finishPoll();
+  await received;
+  await expect(page.getByText("Your manga is ready!")).toHaveCount(0);
+  await page.getByRole("button",{name:"My stories"}).click();
+  await page.locator(".story-row").filter({hasText:"First story"}).click();
+  await expect(page.getByRole("heading",{name:"First story"})).toBeVisible();
+  await expect(page.getByText("Your manga is ready!")).toHaveCount(0);
+});
+
+test("sidebar footer and manga-based video changes", async ({page})=>{
+  test.setTimeout(90000);
+  await openStudio(page);
+  await page.getByLabel("What story do you want to create?").fill("A cat in rain");
+  await page.getByRole("button",{name:"Create manga"}).click();
+  await expect(page.getByRole("button",{name:"Bring to life"})).toBeEnabled({timeout:15000});
+  await page.getByRole("button",{name:"Bring to life"}).click();
+  await expect(page.getByLabel("Anime preview")).toBeVisible({timeout:25000});
+  await page.locator(".preview-manga").getByRole("button",{name:"Change this page"}).click();
+  await page.getByLabel("What would you like to change?").fill("Brighter lanterns");
+  for(const width of [260,280,300]){
+    await page.locator(".conversation").evaluate((node,width)=>{node.style.width=width+"px";node.style.flex="none";},width);
+    const tools=await page.locator(".conversation .composer-tools").boundingBox();
+    const submit=await page.locator(".conversation .composer-submit").boundingBox();
+    const footer=await page.locator(".conversation .composer-footer").boundingBox();
+    expect(submit.y).toBeGreaterThan(tools.y+tools.height-1);
+    expect(Math.abs(submit.width-footer.width)).toBeLessThan(3);
+    expect(tools.x+tools.width).toBeLessThanOrEqual(footer.x+footer.width+1);
+    await expect(page.locator(".conversation .composer-submit")).toHaveAttribute("title",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
+    for(const theme of ["light","dark"]){
+      await page.emulateMedia({colorScheme:theme,reducedMotion:"reduce"});
+      const control=await page.locator(".conversation .composer-tools .composer-mode").boundingBox();
+      expect(control.x+control.width).toBeLessThanOrEqual(footer.x+footer.width+1);
+    }
+  }
+  await page.locator(".conversation").evaluate(node=>{node.style.width="";node.style.flex="";});
+  await page.getByRole("button",{name:"Cancel editing"}).click();
+  await page.locator(".preview-anime").getByRole("button",{name:"Change the video"}).click();
+  const panel=page.getByRole("dialog",{name:"Change the video"});
+  await expect(panel).toBeVisible();
+  for(const width of [1280,390]){
+    await page.setViewportSize({width,height:850});
+    for(const theme of ["light","dark"]){
+      await page.emulateMedia({colorScheme:theme,reducedMotion:"reduce"});
+      await expect(panel).toHaveCSS("animation-name","none");
+      const bounds=await panel.boundingBox();
+      expect(bounds.x).toBeGreaterThanOrEqual(-1);
+      expect(bounds.x+bounds.width).toBeLessThanOrEqual(width+1);
+    }
+  }
+  await panel.getByLabel("What should change?").fill("Closer camera framing");
+  await panel.getByRole("button",{name:"Heavier rain"}).click();
+  await panel.getByLabel("Video audio").uncheck();
+  await expect(panel.getByRole("button",{name:"Create new cut"})).toHaveAttribute("title",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
+  const request=page.waitForRequest(r=>r.url().endsWith("/reanimate")&&r.method()==="POST");
+  await panel.getByRole("button",{name:"Create new cut"}).click();
+  const body=(await request).postDataJSON();
+  expect(body.prompt).toContain("Closer camera framing");
+  expect(body.generate_audio).toBe(false);
+  await expect(page.getByRole("button",{name:"Previous anime version"})).toBeEnabled({timeout:25000});
+  await page.getByRole("button",{name:"Previous anime version"}).click();
+  await expect(page.getByLabel("Anime preview")).toBeVisible();
+  await expect(page.locator(".preview-anime").getByRole("button",{name:/Download MP4/})).toBeVisible();
 });

@@ -19,6 +19,8 @@ def route(kind, mode, architecture, model_id, params, prompt, image=None, video=
     architecture, model_id = model["architecture"], model["model_id"]
     if mode == "auto":
         params = {**AUTO[kind]["params"], **({"aspect_ratio": params["aspect_ratio"]} if "aspect_ratio" in params else {})}
+    elif kind == "anime" and "duration" in model["defaults"]:
+        params = {"duration": model["defaults"]["duration"], **params}
     config = {"prompt": prompt}
     if model["has_model_id"]:
         config["model_id"] = model_id

@@ -3,20 +3,21 @@ export const characterAvailable=(character:Character)=>Boolean(character.image_u
 export type ModelParams = Record<string,string|boolean>;
 export type Kind = "manga" | "anime";
 export type Mode = "auto" | "custom";
-export type Action = "create" | "refine" | "edit_prompt" | "regenerate";
+export type Action = "create" | "refine" | "edit_prompt" | "regenerate" | "reanimate";
 export type Job = {
   id: string; project_id: string; parent_id: string | null; source_manga_id: string | null;
   reference_asset_id: string | null; type: Kind; origin: string; action: Action;
   user_prompt: string; selection_mode: Mode; model_id: string | null; architecture: string | null;
   model_params_json: ModelParams; status: "queued"|"in_progress"|"completed"|"failed"|"cancelled";
   output_url: string | null; created_at: string; expired: boolean; submission_pending: boolean;
-  gems_charged: number; error_message: string | null; character_ids_json?:string[]; characters_used?:{id:string;name:string;description:string;portrait_used?:boolean}[];
+  gems_refunded?: number; gems_charged: number; error_message: string | null; character_ids_json?:string[]; characters_used?:{id:string;name:string;description:string;portrait_used?:boolean}[];
 };
-export type Project = {id:string; title:string; created_at:string};
+export type Project = {thumbnail_url?:string|null;id:string; title:string; created_at:string};
 export type Asset = {asset_id:string; url:string; content_type:string; size:number; expires_at:string};
 export type Model = {architecture:string;model_id:string;name:string;description:string;type:"image"|"video";
   supports_image_edit:boolean;supports_image_to_video:boolean;supports_video_edit:boolean;supports_reference_images:boolean;supports_additional_references:boolean;
   max_references:number;durations:string[];resolutions:string[];aspect_ratios:string[];
+  estimates?:{resolution:string;seconds:number;audio:boolean|null;gems:number}[];
   default_gems:number|null;defaults:Record<string,string>;supports_audio_toggle:boolean;audio_default:boolean|null};
 export type Catalog = {models:Model[];auto:Record<Kind,{architecture:string;model_id:string;params:ModelParams}>};
 export type Ticket = Asset & {upload_url:string;method:string;headers:Record<string,string>;fallback_url?:string;fallback_max_bytes?:number;storage_fallback_url?:string|null};

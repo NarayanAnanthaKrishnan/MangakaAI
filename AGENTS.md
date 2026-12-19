@@ -211,3 +211,21 @@ The genre showcase now automatically advances and loops every 4.5 seconds while 
 The prompt CTAs focus the current textarea without replacing the draft. The reference and manga-upload CTAs initiate the existing file-picker inputs under the same readiness/busy restrictions as the composer. All scroll to the composer with reduced-motion support. No additional dependencies, backend changes, or paid generation are required.
 
 TypeScript, test syntax, full production build, static HTML section order and theme-token contrast checks passed. Playwright coverage for alternating rows, mobile stacking, both themes, prompt focus, draft preservation and the existing file pickers is authored; browser execution remains pending because `@playwright/test` is unavailable.
+
+## Post-deploy studio polish
+
+New story prompts detect the user’s language locally and pin it for lettering, on-screen text and dialogue. Animation inherits the selected manga’s language. Refinements retain the source palette, composition, and language unless directed otherwise. Classic B&W selects monochrome, and Dark Seinen uses a muted cinematic palette. Replay and recovery use saved inputs. Custom video starts at the smallest supported duration of at least ten seconds, or the longest supported shorter duration.
+
+The model catalog exposes curated strengths and recorded benchmark price samples. Generation buttons show compact estimates on hover and keyboard focus. Estimation uses current selections for new takes and recorded charges for replay. Duration-scaled estimates are approximate. GET /api/balance reports the lesser of the available Mage Gems and remaining shared review budget. The Custom drawer shows the shared balance when available. Owned story summaries expose the latest available manga thumbnail.
+
+Keep the shared composer footer aligned at the composer’s own width. Bound completed media to the card width and 60% of viewport height, using intrinsic proportions inside the frame. Version and download controls sit outside the media frame. Loading uses the existing theme, and completion messages belong to the currently viewed story.
+Verification passed with 23 isolated backend tests, 18 Playwright tests, TypeScript and the production build. A read-only live check returned a numeric shared balance. Language and palette behavior were verified against submitted mock prompts. No paid generation or deployment was performed.
+
+The follow-up composer keeps its submit button aligned at the right edge of the conversation column. Explicit black-and-white, monochrome and grayscale instructions select monochrome in new manga pages. Custom prices use a comparable benchmark when available and show a starting estimate for unmeasured settings.
+
+## Sidebar composer and manga-based video changes
+
+The workspace conversation composer uses a compact controls row and a full-width submit row in narrow sidebars. The Auto page-format selector sits above this footer so the attachment and mode controls remain on one line at 260–300px. Gem estimates stay on hover and keyboard focus. The Welcome composer retains its wide layout.
+
+“Change the video” submits to POST /api/generations/{anime_id}/reanimate. It uses the selected Anime cut’s saved settings and Cast as defaults, then validates any audio or Custom override. The new cut references the exact source manga in both parent_id and source_manga_id and sends the manga image without the prior MP4. It persists the editable prompt and follows the existing idempotent, budgeted, asynchronous submission and polling flow. Existing Anime iteration actions remain available.
+Verification for this update passed 24 isolated backend tests, 19 Playwright browser tests, frontend TypeScript, and the production build. Screenshots of the sidebar and video panel were inspected at narrow, desktop, and mobile sizes in both themes. No paid Mage generation was submitted.

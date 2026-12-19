@@ -23,7 +23,7 @@ from app.config import MOCK, AUTO, REVIEW_GEM_BUDGET, REVIEW_BUDGET_START, SECRE
 from app.db import Session, Project, Asset, Character, Generation, AdmissionLock, initialize_local, now, uid
 from app.catalog import APPROVED_MODELS, catalog
 from app.model_router import route, resolve_model
-from app.prompts import manga_prompt, anime_prompt, with_audio_cue, without_audio_cue
+from app.prompts import manga_prompt, anime_prompt, with_audio_cue, without_audio_cue, story_language, LANGUAGE_PIN
 
 MEDIA = Path(__file__).parent / "media"
 TERMINAL = {"completed", "failed", "cancelled"}
@@ -173,7 +173,7 @@ def health():
 @app.get("/api/models")
 def models():
     return {"models": [
-        {**{k:m[k] for k in ("architecture","model_id","name","description","type","supports_image_edit",
+        {**{k:m[k] for k in ("architecture","model_id","name","description","type","estimates","supports_image_edit",
                                "supports_image_to_video","supports_video_edit","supports_reference_images","supports_additional_references","max_references","default_gems","supports_audio_toggle","audio_default")},
          "durations":m["options"].get("duration", []), "resolutions":m["options"].get("resolution", []),
          "aspect_ratios":m["options"].get("aspect_ratio", []),
@@ -197,7 +197,14 @@ def create_project(data: ProjectInput, request: Request):
 @app.get("/api/projects")
 def projects(request: Request):
     with Session() as db:
-        return {"projects": [public_project(p) for p in db.scalars(select(Project).where(Project.owner == request.state.owner).order_by(Project.created_at.desc()))]}
+        thumbnail = select(Generation.output_url).where(
+            Generation.project_id == Project.id, Generation.type == "manga",
+            Generation.status == "completed", Generation.output_url.is_not(None),
+            (Generation.expires_at.is_(None)) | (Generation.expires_at > now()),
+        ).order_by(Generation.created_at.desc(), Generation.id.desc()).limit(1).scalar_subquery()
+        rows = db.execute(select(Project, thumbnail).where(Project.owner == request.state.owner)
+                          .order_by(Project.created_at.desc()))
+        return {"projects": [{**public_project(project), "thumbnail_url": url} for project, url in rows]}
 
 
 @app.get("/api/projects/{project_id}")
@@ -647,13 +654,14 @@ def upload_manga(data: UploadedManga, request: Request):
 class GenerationInput(BaseModel):
     project_id: str
     user_prompt: str = Field(default="", max_length=6000)
-    action: Literal["create", "regenerate", "edit_prompt", "refine"] = "create"
+    action: Literal["create", "regenerate", "edit_prompt", "refine", "reanimate"] = "create"
     selection_mode: Literal["auto", "custom"] = "auto"
     architecture: str | None = None
     model_id: str | None = None
     model_params: dict = Field(default_factory=dict)
     parent_id: str | None = None
     source_manga_id: str | None = None
+    reanimate_from_id: str | None = None
     reference_asset_id: str | None = None
     reference_image_url: str | None = None
     style: Literal["shonen", "cozy", "seinen", "classic"] | None = None
@@ -667,6 +675,26 @@ def completed(job, project_id, kind):
     if expired(job.expires_at):
         raise HTTPException(410, "The source expired. Upload or create it again.")
     return job
+
+
+def review_spend(db):
+    return db.scalar(select(func.coalesce(func.sum(Generation.gems_charged - Generation.gems_refunded), 0)).where(
+        Generation.origin == "generated", Generation.created_at >= REVIEW_BUDGET_START,
+    ))
+
+
+@app.get("/api/balance")
+def demo_balance():
+    with Session() as db:
+        remaining = max(0, REVIEW_GEM_BUDGET - review_spend(db))
+    if MOCK:
+        return {"remaining_gems": remaining}
+    try:
+        with Mage(timeout=3, max_retries=0) as mage:
+            available = mage.account.get()["gems"]["balance"]
+        return {"remaining_gems": max(0, min(remaining, available))}
+    except MageError:
+        return {"remaining_gems": None}
 
 
 def reserve(db):
@@ -685,15 +713,12 @@ def reserve(db):
         )),
     )):
         raise HTTPException(409, "A previous submission is being recovered. Try again shortly.")
-    spend = db.scalar(select(func.coalesce(func.sum(Generation.gems_charged - Generation.gems_refunded), 0)).where(
-        Generation.origin == "generated", Generation.created_at >= REVIEW_BUDGET_START,
-    ))
-    if spend >= REVIEW_GEM_BUDGET:
+    if review_spend(db) >= REVIEW_GEM_BUDGET:
         raise HTTPException(429, "The shared creation budget has been reached. You can still view and download your previous creations.")
 
 
 def character_members(db, data, parent, owner, supports_portraits=True):
-    if parent and data.action in {"regenerate", "edit_prompt"}:
+    if parent and data.action in {"regenerate", "edit_prompt", "reanimate"}:
         members = [dict(m) for m in (parent.character_snapshot_json or {}).get("members", [])]
         if data.character_ids is not None and data.character_ids != [m["id"] for m in members]:
             raise HTTPException(400, "This action uses the original cast. Refine to use your current cast.")
@@ -742,6 +767,13 @@ def cast_suffix(members, base_count):
     return "\n\n" + "\n".join(lines)
 
 
+def inherited_language(job):
+    if not job:
+        return None
+    pins = LANGUAGE_PIN.findall(without_cast_prompt(job))
+    return pins[-1] if pins else story_language(job.user_prompt or "") if job.user_prompt else None
+
+
 def without_cast_prompt(job):
     suffix = (job.character_snapshot_json or {}).get("prompt_suffix", "")
     return job.model_prompt[:-len(suffix)] if suffix and job.model_prompt.endswith(suffix) else job.model_prompt
@@ -750,13 +782,20 @@ def without_cast_prompt(job):
 def prepare(db, data, kind, owner):
     owned_project(db, owner, data.project_id)
     parent = db.get(Generation, data.parent_id) if data.parent_id else None
-    if data.action != "create":
+    reanimate_from = db.get(Generation, data.reanimate_from_id) if data.reanimate_from_id else None
+    if data.action == "reanimate":
+        if kind != "anime" or not reanimate_from or reanimate_from.project_id != data.project_id or reanimate_from.type != "anime" or reanimate_from.status != "completed":
+            raise HTTPException(422, "Select an anime cut from this story.")
+        completed(parent, data.project_id, "manga")
+        if reanimate_from.source_manga_id != parent.id:
+            raise HTTPException(422, "Choose the original source manga.")
+    elif data.action != "create":
         completed(parent, data.project_id, kind)
     elif data.parent_id:
         raise HTTPException(422, "A new creation cannot have a parent.")
     source = None
     if kind == "anime":
-        source_id = parent.source_manga_id if parent else data.source_manga_id
+        source_id = parent.id if data.action == "reanimate" else parent.source_manga_id if parent else data.source_manga_id
         if parent and data.source_manga_id and data.source_manga_id != source_id:
             raise HTTPException(422, "Choose the original source manga.")
         source = completed(db.get(Generation, source_id) if source_id else None, data.project_id, "manga")
@@ -809,25 +848,27 @@ def prepare(db, data, kind, owner):
             original_parent = None
     else:
         original_parent = parent if data.action == "refine" else None
-    model = resolve_model(kind, data.selection_mode, data.architecture, data.model_id)
-    members = character_members(db, data, parent, owner, model["supports_reference_images"])
+    routing_mode = "custom" if data.action == "reanimate" else data.selection_mode
+    model = resolve_model(kind, routing_mode, data.architecture, data.model_id)
+    members = character_members(db, data, reanimate_from if reanimate_from else parent, owner, model["supports_reference_images"])
     portrait_members = [member for member in members if member["portrait_used"]]
+    language = story_language(instruction, inherited_language(original_parent) or inherited_language(source))
     # Editing an earlier refinement reuses that refinement's original source, not its output.
     if kind == "manga":
         image = original_parent.output_url if original_parent else None
-        prompt = manga_prompt(instruction, style, bool(original_parent), bool(original_parent and original_parent.origin == "uploaded"))
+        prompt = manga_prompt(instruction, style, bool(original_parent), bool(original_parent and original_parent.origin == "uploaded"), language)
         video = None
     else:
         image = source.output_url
         video = original_parent.output_url if original_parent else None
         if data.action == "refine" and parent:
-            instruction_for_model = without_audio_cue(without_cast_prompt(parent)) + "\nAdditional direction: " + instruction
+            instruction_for_model = LANGUAGE_PIN.sub("", without_audio_cue(without_cast_prompt(parent))) + "\nAdditional direction: " + instruction
         else:
             instruction_for_model = instruction
-        prompt = anime_prompt(instruction_for_model, source.origin == "uploaded")
-    architecture, model_id, config = route(kind, data.selection_mode, data.architecture, data.model_id, data.model_params, prompt, image, video, reference, [m["image_url"] for m in portrait_members])
+        prompt = anime_prompt(instruction_for_model, source.origin == "uploaded", language=language)
+    architecture, model_id, config = route(kind, routing_mode, data.architecture, data.model_id, data.model_params, prompt, image, video, reference, [m["image_url"] for m in portrait_members])
     if video and any(value == video or value == [video] for key, value in config.items() if key != "prompt"):
-        config["prompt"] = anime_prompt(instruction, editing=True)
+        config["prompt"] = anime_prompt(instruction, editing=True, language=language)
     if kind == "anime":
         config["prompt"] = with_audio_cue(config["prompt"], any(config.get(key) is True for key in ("generate_audio", "audio")))
     suffix = ""
@@ -915,6 +956,7 @@ def create_generation(data, request, kind):
         if existing:
             previous = {**existing.request_payload}
             previous.setdefault("character_ids", None)
+            previous.setdefault("reanimate_from_id", None)
             if previous != payload or existing.type != kind:
                 raise HTTPException(409, "This submission key was already used.")
             job_id = existing.id
@@ -943,6 +985,51 @@ def manga(data: GenerationInput, request: Request):
 @app.post("/api/generations/anime", status_code=202)
 def anime(data: GenerationInput, request: Request):
     return create_generation(data, request, "anime")
+
+
+class ReanimateInput(BaseModel):
+    prompt: str | None = Field(default=None, max_length=6000)
+    generate_audio: bool | None = None
+    selection_mode: Literal["auto", "custom"] | None = None
+    architecture: str | None = None
+    model_id: str | None = None
+    duration: str | None = None
+    resolution: str | None = None
+    aspect_ratio: str | None = None
+    idempotency_key: str = Field(default_factory=uid, min_length=8, max_length=64)
+
+
+@app.post("/api/generations/{anime_id}/reanimate", status_code=202)
+def reanimate(anime_id: str, data: ReanimateInput, request: Request):
+    with Session() as db:
+        selected = db.get(Generation, anime_id)
+        if not selected or selected.type != "anime" or selected.status != "completed":
+            raise HTTPException(422, "Select a completed anime cut.")
+        owned_project(db, request.state.owner, selected.project_id)
+        source = completed(db.get(Generation, selected.source_manga_id), selected.project_id, "manga")
+        mode = data.selection_mode or selected.selection_mode
+        architecture = data.architecture or selected.architecture
+        model_id = data.model_id or selected.model_id
+        if mode == "auto" and (data.architecture or data.model_id):
+            raise HTTPException(422, "Choose Custom to change the model.")
+        params = {k: v for k, v in (selected.model_params_json or {}).items()
+                  if k in {"duration", "resolution", "aspect_ratio", "audio", "generate_audio"}}
+        if (architecture, model_id) != (selected.architecture, selected.model_id):
+            params = {}
+        for key in ("duration", "resolution", "aspect_ratio"):
+            value = getattr(data, key)
+            if value is not None:
+                params[key] = value
+        if data.generate_audio is not None:
+            params.pop("audio", None)
+            params["generate_audio"] = data.generate_audio
+        job = GenerationInput(project_id=selected.project_id, parent_id=source.id,
+                              source_manga_id=source.id, reanimate_from_id=selected.id,
+                              user_prompt=data.prompt if data.prompt is not None else selected.user_prompt,
+                              action="reanimate", selection_mode=mode,
+                              architecture=architecture, model_id=model_id,
+                              model_params=params, idempotency_key=data.idempotency_key)
+    return create_generation(job, request, "anime")
 
 
 @app.get("/api/generations/active")

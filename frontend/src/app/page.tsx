@@ -19,6 +19,7 @@ const examples = ["A cat watching rain from a cozy window at night","A young swo
 const DRAFT = "mangaka-draft";
 type Draft = {prompt:string;style:string;reference:Asset|null;pendingAsset?:string;mode?:Mode;choices?:Record<Kind,Selection>;formats?:Partial<Record<Kind,string>>};
 type Selection = {model:string;params:ModelParams};
+const actionLabels = {create:"Create manga", refine:"Change this page", regenerate:"Same story, new drawing", edit_prompt:"Rewrite the story", reanimate:"Change the video"};
 const emptyDraft:Draft = {prompt:"",style:"",reference:null};
 const emptySelection:Selection = {model:"",params:{}};
 const modelDefaults=(model:Model):ModelParams=>({
@@ -45,16 +46,19 @@ function Stage({job,onStop,sourceUrl}:{job:Job;onStop:()=>void;sourceUrl?:string
   </div>;
 }
 
-function Preview({job,kind,versions,onSelect,onAction,onAnimate,onStop,onDownload,onZoom,mode,busy,onSaveCharacter,sourceUrl,videoFormat}:{job:Job|null;kind:Kind;versions:Job[];onSelect:(j:Job)=>void;onAction:(j:Job,a:Action)=>void;onAnimate:()=>void;onStop:(j:Job)=>void;onDownload:(j:Job)=>void;onZoom:(url:string)=>void;mode:Mode;busy:boolean;onSaveCharacter?:(job:Job)=>void;sourceUrl?:string;videoFormat?:ReactNode}){
+function Preview({job,kind,versions,onSelect,onAction,onChangeVideo,onAnimate,onStop,onDownload,onZoom,mode,busy,onSaveCharacter,sourceUrl,videoFormat,gemEstimate,iterationCost}:{job:Job|null;kind:Kind;versions:Job[];onSelect:(j:Job)=>void;onAction:(j:Job,a:Action)=>void;onChangeVideo?:(j:Job)=>void;onAnimate:()=>void;onStop:(j:Job)=>void;onDownload:(j:Job)=>void;onZoom:(url:string)=>void;mode:Mode;busy:boolean;onSaveCharacter?:(job:Job)=>void;sourceUrl?:string;iterationCost:(job:Job,action:Action)=>string;gemEstimate?:string;videoFormat?:ReactNode}){
   const index=job?versions.findIndex(x=>x.id===job.id):-1;
   return <section className={"preview-card preview-"+kind}>
     <div className="preview-heading"><h2>{kind==="manga"?"Your manga":"Your anime"}</h2>{job&&<span className="version-tag">Version {index+1}</span>}</div>
-    <div className={"media-frame "+kind} style={{aspectRatio:typeof job?.model_params_json.aspect_ratio==="string"?job.model_params_json.aspect_ratio.replace(":"," / "):undefined}}>
+    <div className={"media-frame "+kind}>
       {!job?<div className="empty-media"><span>{kind==="manga"?"▤":"▷"}</span><p>{kind==="manga"?"Your manga will appear here":"Bring your manga to life"}</p></div>:active(job)?<Stage job={job} onStop={()=>onStop(job)} sourceUrl={sourceUrl}/>:job.expired?<div className="empty-media"><p>This creation has expired.</p><small>Upload or create a new version.</small></div>:job.status!=="completed"||!job.output_url?<div className="empty-media"><p>{job.status==="cancelled"?"Creation stopped":job.error_message||"This creation could not finish."}</p></div>:kind==="manga"?<button className="image-zoom" onClick={()=>onZoom(job.output_url!)} aria-label="Enlarge manga"><MangaSheet key={job.id} url={job.output_url}/></button>:<video src={job.output_url} controls playsInline preload="metadata" aria-label="Anime preview"/>}
     </div>
     {job&&<><div className="version-nav"><button disabled={index<1} onClick={()=>onSelect(versions[index-1])} aria-label={"Previous "+kind+" version"}>‹</button><span>{index+1} / {versions.length}</span><button disabled={index<0||index===versions.length-1} onClick={()=>onSelect(versions[index+1])} aria-label={"Next "+kind+" version"}>›</button>{job.status==="completed"&&job.model_id&&<details className="model-info"><summary title="Creation details">ⓘ</summary><span>{job.selection_mode==="auto"?"Created automatically with ":"Created with "}{label(job.model_id)}{mode==="custom"&&" · "+job.gems_charged+" Gems"}{Boolean(job.characters_used?.length)&&<small className="cast-history">Cast: {job.characters_used?.map(c=>c.name).join(", ")}</small>}</span></details>}</div>
-    {job.status==="completed"&&!job.expired&&<div className="preview-actions"><button className="small-btn" disabled={busy} onClick={()=>onAction(job,"refine")}>Refine</button>{job.origin!=="uploaded"&&<><button className="small-btn" disabled={busy} onClick={()=>onAction(job,"edit_prompt")}>Edit original story</button><button className="small-btn" disabled={busy} onClick={()=>onAction(job,"regenerate")}>Try another take</button></>}{kind==="manga"&&onSaveCharacter&&<button className="small-btn" onClick={()=>onSaveCharacter(job)}>Save character</button>}<button className="small-btn" onClick={()=>onDownload(job)}>↓ Download {kind==="manga"?"image":"MP4"}</button></div>}
-    {kind==="manga"&&job.status==="completed"&&!job.expired&&<>{videoFormat}<button className="primary full" disabled={busy} onClick={onAnimate}>Bring to life <span>→</span></button></>}</>}
+    {job.status==="completed"&&!job.expired&&<div className="preview-actions">{(["refine","regenerate","edit_prompt"] as const).filter(a=>a==="refine"||job.origin!=="uploaded").map(a=>{
+      const cost=iterationCost(job,a);
+      return <button className="small-btn" key={a} disabled={busy} title={cost} aria-description={cost} onClick={()=>onAction(job,a)}>{actionLabels[a]}</button>;
+    })}{kind==="anime"&&onChangeVideo&&<button className="small-btn" disabled={busy} onClick={()=>onChangeVideo(job)}>Change the video</button>}{kind==="manga"&&onSaveCharacter&&<button className="small-btn" onClick={()=>onSaveCharacter(job)}>Save character</button>}<button className="small-btn" onClick={()=>onDownload(job)}>↓ Download {kind==="manga"?"image":"MP4"}</button></div>}
+    {kind==="manga"&&job.status==="completed"&&!job.expired&&<>{videoFormat}<button className="primary full" title={gemEstimate} aria-description={gemEstimate} disabled={busy} onClick={onAnimate}>Bring to life <span>→</span></button></>}</>}
   </section>;
 }
 
@@ -63,13 +67,16 @@ export default function Studio(){
   const [castEditor,setCastEditor]=useState<CastEditor|null>(null);
   const [castLoading,setCastLoading]=useState(false),[castError,setCastError]=useState("");
   const [ready,setReady]=useState(false),[projects,setProjects]=useState<Project[]>([]),[project,setProject]=useState<Project|null>(null);
+  const [storiesLoaded,setStoriesLoaded]=useState(false);
   const [jobs,setJobs]=useState<Job[]>([]),[draft,setDraft]=useState<Draft>(emptyDraft),[catalog,setCatalog]=useState<Catalog|null>(null);
   const [mode,setMode]=useState<Mode>("auto"),[advanced,setAdvanced]=useState(false),[history,setHistory]=useState(false),[zoom,setZoom]=useState<string|null>(null);
+  const [videoEdit,setVideoEdit]=useState<{job:Job;prompt:string;audio:boolean;mode:Mode;model:string;params:ModelParams}|null>(null);
   const [mangaId,setMangaId]=useState<string|null>(null),[animeId,setAnimeId]=useState<string|null>(null);
   const [action,setAction]=useState<Action>("create"),[target,setTarget]=useState<Job|null>(null),[kind,setKind]=useState<Kind>("manga");
   const [choices,setChoices]=useState<Record<Kind,Selection>>({manga:emptySelection,anime:emptySelection});
   const [busy,setBusy]=useState(false),[uploading,setUploading]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const [search,setSearch]=useState("");
+  const [remainingGems,setRemainingGems]=useState<number|null>(null);
   const [catalogLoading,setCatalogLoading]=useState(true),[catalogError,setCatalogError]=useState("");
   const referenceInput=useRef<HTMLInputElement>(null),mangaInput=useRef<HTMLInputElement>(null),composer=useRef<HTMLTextAreaElement>(null);
   const busyRef=useRef(false),projectRef=useRef<string|null>(null),jobsRef=useRef<Job[]>([]),pollRef=useRef<Record<string,number>>({}),polling=useRef(false);
@@ -91,11 +98,15 @@ export default function Studio(){
     const assetId=stored.pendingAsset||stored.reference?.asset_id;
     if(assetId){try{const asset=await api<Asset>("/assets/"+assetId);if(projectRef.current!==id)return;setDraft(old=>({...old,reference:asset,pendingAsset:undefined}));}catch{if(projectRef.current!==id)return;setDraft(old=>({...old,reference:null,pendingAsset:undefined}));setNotice("Please attach your reference again. Your story is saved.");}}
   };
+  const navigation=useRef(0);
+  const noticeStory=useRef<string|null>(null);
   const openProject=async(id:string)=>{
+    const visit=++navigation.current;noticeStory.current=id;setNotice("");setVideoEdit(null);document.title="Mangaka AI";
     const data=await api<{project:Project;generations:Job[]}>("/projects/"+id);
+    if(visit!==navigation.current)return;
     if(projectRef.current!==id){resetCast();setCastLoading(true);}projectRef.current=id;setProject(data.project);merge(data.generations);setTarget(null);setAction("create");setKind("manga");setMode("auto");setChoices({manga:emptySelection,anime:emptySelection});
     const selected=read<{manga:string|null;anime:string|null}>("mangaka-selection-"+id,{manga:null,anime:null});setMangaId(selected.manga);setAnimeId(selected.anime);
-    await restoreDraft(id);window.history.replaceState(null,"","?story="+encodeURIComponent(id));setHistory(false);
+    await restoreDraft(id);if(visit!==navigation.current)return;window.history.replaceState(null,"","?story="+encodeURIComponent(id));setHistory(false);
   };
   useEffect(()=>{
     let alive=true;
@@ -106,7 +117,7 @@ export default function Studio(){
         const modelsPromise=api<Catalog>("/models").then(value=>{if(alive){setCatalog(value);setCatalogError("");}}).catch(e=>{if(alive)setCatalogError(errorText(e));}).finally(()=>{if(alive)setCatalogLoading(false);});
         const [list,activeJobs]=await Promise.allSettled([api<{projects:Project[]}>("/projects"),api<{generations:Job[]}>("/generations/active")]);
         if(!alive)return;
-        if(list.status==="fulfilled")setProjects(list.value.projects);else setError("Could not load your stories. "+errorText(list.reason));
+        if(list.status==="fulfilled"){setProjects(list.value.projects);setStoriesLoaded(true);}else setError("Could not load your stories. "+errorText(list.reason));
         if(activeJobs.status==="fulfilled")merge(activeJobs.value.generations);
         const id=new URLSearchParams(window.location.search).get("story");
         if(id&&list.status==="fulfilled"&&list.value.projects.some(p=>p.id===id))await openProject(id);else await restoreDraft(null);
@@ -127,7 +138,7 @@ export default function Studio(){
       try{const pending=jobsRef.current.filter(active);await Promise.all(pending.map(async j=>{
         const elapsed=Date.now()-Date.parse(j.created_at),interval=j.type==="manga"?2000:Math.min(15000,5000+Math.floor(elapsed/30000)*2500);
         if(Date.now()-(pollRef.current[j.id]||0)<interval)return;pollRef.current[j.id]=Date.now();
-        try{const next=await api<Job>("/generations/"+j.id);merge([next]);if(next.status==="completed"){setNotice(next.type==="anime"?"Your anime is ready!":"Your manga is ready!");if(document.hidden)document.title="(Done!) Mangaka AI";}}catch{/* Preserve the job on transient read errors. */}
+        try{const next=await api<Job>("/generations/"+j.id);merge([next]);if(next.status==="completed"&&noticeStory.current===next.project_id){setNotice(next.type==="anime"?"Your anime is ready!":"Your manga is ready!");if(document.hidden)document.title="(Done!) Mangaka AI";}}catch{/* Preserve the job on transient read errors. */}
       }));}finally{polling.current=false;}
     };
     const visible=()=>{if(!document.hidden){document.title="Mangaka AI";pollRef.current={};void check();}};
@@ -135,13 +146,13 @@ export default function Studio(){
     return()=>{clearInterval(timer);document.removeEventListener("visibilitychange",visible);};
   },[ready,merge]);
   const resetCast=()=>{castLoadVersion.current++;setCastEditor(null);setCast(null);setCastError("");setCastLoading(false);};
-  const newStory=()=>{if(busyRef.current||uploading||creatingProject.current)return;resetCast();projectRef.current=null;setProject(null);setMangaId(null);setAnimeId(null);setTarget(null);setKind("manga");setAction("create");setMode("auto");setChoices({manga:emptySelection,anime:emptySelection});const stored=read<Draft>(DRAFT,emptyDraft);setDraft(stored);setMode(stored.mode||"auto");setChoices(stored.choices||{manga:emptySelection,anime:emptySelection});setHistory(false);window.history.replaceState(null,"","/");setError("");};
+  const newStory=()=>{if(busyRef.current||uploading||creatingProject.current)return;navigation.current++;noticeStory.current=null;setNotice("");setVideoEdit(null);document.title="Mangaka AI";resetCast();projectRef.current=null;setProject(null);setMangaId(null);setAnimeId(null);setTarget(null);setKind("manga");setAction("create");setMode("auto");setChoices({manga:emptySelection,anime:emptySelection});const stored=read<Draft>(DRAFT,emptyDraft);setDraft(stored);setMode(stored.mode||"auto");setChoices(stored.choices||{manga:emptySelection,anime:emptySelection});setHistory(false);window.history.replaceState(null,"","/");setError("");};
   const ensureProject=async(direct=false)=>{
     if(projectRef.current)return projectRef.current;
     if(!creatingProject.current){
       creatingProject.current=(async()=>{
         const p=await post<Project>("/projects",{title:draft.prompt.trim().slice(0,80)||(direct?"Uploaded manga":"Untitled story")});
-        projectRef.current=p.id;setProject(p);setProjects(old=>[p,...old]);
+        noticeStory.current=p.id;projectRef.current=p.id;setProject(p);setProjects(old=>[p,...old]);
         save("mangaka-draft-"+p.id,{...draft,mode,choices});remove(DRAFT);
         window.history.replaceState(null,"","?story="+p.id);
         return p.id;
@@ -152,7 +163,7 @@ export default function Studio(){
   const refreshProjectTitle=async(id:string)=>{
     try{
       const {project:updated}=await api<{project:Project}>("/projects/"+id);
-      setProjects(old=>old.map(p=>p.id===id?updated:p));
+      setProjects(old=>old.map(p=>p.id===id?{...p,...updated}:p));
       if(projectRef.current===id)setProject(updated);
     }catch{/* The title is restored on reload. */}
   };
@@ -272,13 +283,13 @@ export default function Studio(){
   const download=async(j:Job)=>{const endpoint="/api/generations/"+j.id+"/download";try{const info=await api<{url:string;filename:string}>("/generations/"+j.id+"/download?direct=true");const result=await fetch(info.url,{credentials:"omit"});if(!result.ok)throw new Error();const blob=await result.blob();const url=URL.createObjectURL(blob);const link=document.createElement("a");link.href=url;link.download=info.filename+(j.type==="anime"?".mp4":blob.type==="image/png"?".png":".jpg");link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}catch{window.location.assign(endpoint);}};
   const submit=(e:FormEvent)=>{e.preventDefault();void run(kind,action,target);};
   useEffect(()=>{
-    if(!advanced&&!history&&!zoom)return;
+    if(!advanced&&!history&&!zoom&&!videoEdit)return;
     const previous=document.activeElement as HTMLElement|null;
     const dialog=document.querySelector<HTMLElement>('[role="dialog"]');
     const focusable=()=>Array.from(dialog?.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),select:not([disabled]),a[href],textarea:not([disabled])')||[]);
     focusable()[0]?.focus();
     const keyboard=(event:KeyboardEvent)=>{
-      if(event.key==="Escape"){setAdvanced(false);setHistory(false);setZoom(null);}
+      if(event.key==="Escape"){setAdvanced(false);setHistory(false);setZoom(null);setVideoEdit(null);}
       if(event.key==="Tab"){
         const items=focusable(),first=items[0],last=items.at(-1);
         if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
@@ -287,7 +298,7 @@ export default function Studio(){
     };
     window.addEventListener("keydown",keyboard);
     return()=>{window.removeEventListener("keydown",keyboard);previous?.focus();};
-  },[advanced,history,zoom]);
+  },[advanced,history,zoom,videoEdit]);
   const castStrip=<CastStrip characters={currentCast?.characters||[]} activeIds={activeCast} loading={castLoading} error={castError} note={castNote} editingOriginal={action==="edit_prompt"} onToggle={toggleCast} onAdd={()=>setCastEditor({})} onEdit={character=>setCastEditor({character})} onDelete={c=>void removeCharacter(c)} disabled={!ready||busy||uploading} onRetry={()=>{if(projectRef.current)void loadCast(projectRef.current);}}/>;
   const focusComposer=(focus=true)=>{
     if(focus)composer.current?.focus({preventScroll:true});
@@ -306,13 +317,81 @@ export default function Studio(){
       if(ready&&!uploading&&!busy)mangaInput.current?.click();
     }else if(id==="plain-english"||id==="branching-edits")focusComposer();
   };
+  const estimateText=(k:Kind,clipEdit=false,original?:Job,selected?:{model:Model;params:ModelParams})=>{
+    const model=selected?.model??(original?catalog?.models.find(m=>m.architecture===original.architecture&&m.model_id===original.model_id)
+      :mode==="auto"?autoModelFor(k):chosen(k));
+    const params=selected?.params??(original?savedParams(original.model_params_json):mode==="auto"?catalog?.auto[k].params:choices[k].params);
+    const audio=model?.supports_audio_toggle?(params?.generate_audio??model.audio_default):null;
+    const seconds=k==="anime"?Number(params?.duration||model?.defaults.duration):0;
+    const resolution=String(params?.resolution||model?.defaults.resolution).toLowerCase();
+    const prices=model?.estimates?.filter(row=>row.resolution.toLowerCase()===resolution&&row.audio===audio);
+    const sample=prices?.find(row=>row.seconds===seconds)||prices?.[0];
+    const fallback=model?.estimates?.[0];
+    const basis=sample||fallback;
+    if(!basis)return model?.default_gems!=null?"from ~"+Math.round(model.default_gems).toLocaleString("en-US")+" Gems":"Price varies";
+    const comparable=Boolean(sample)&&!clipEdit;
+    const gems=Math.round(basis.gems*(comparable&&basis.seconds&&Number.isFinite(seconds)?seconds/basis.seconds:1));
+    return (comparable?"~":"from ~")+gems.toLocaleString("en-US")+" Gems";
+  };
+  const iterationCost=(job:Job,a:Action)=>{
+    if(a==="refine")return estimateText(job.type,job.type==="anime"&&mode==="custom");
+    if(job.gems_charged>0)return "~"+job.gems_charged.toLocaleString("en-US")+" Gems";
+    return estimateText(job.type,job.type==="anime"&&job.action==="refine",job);
+  };
+
+  const billingTotal=jobs.reduce((total,j)=>total+j.gems_charged-(j.gems_refunded||0),0);
+  useEffect(()=>{
+    if(!ready)return;
+    let current=true;
+    const refresh=()=>{void api<{remaining_gems:number|null}>("/balance").then(value=>{
+      if(current)setRemainingGems(value.remaining_gems);
+    }).catch(()=>{if(current)setRemainingGems(null);});};
+    refresh();
+    const onVisible=()=>{if(!document.hidden)refresh();};
+    document.addEventListener("visibilitychange",onVisible);
+    return ()=>{current=false;document.removeEventListener("visibilitychange",onVisible);};
+  },[ready,billingTotal]);
+  const videoEditModel=videoEdit&&catalog?.models.find(model=>keyFor(model)===videoEdit.model);
+  const videoEditPrice=videoEdit&&videoEditModel
+    ?estimateText("anime",false,undefined,{model:videoEditModel,params:{...videoEdit.params,generate_audio:videoEdit.audio}})
+    :"Price varies";
+  const openVideoEdit=(job:Job)=>{
+    const params=savedParams(job.model_params_json);
+    setVideoEdit({job,prompt:job.user_prompt||"",audio:Boolean(params.generate_audio),mode:job.selection_mode,
+      model:job.architecture+"/"+job.model_id,params});
+  };
+  const submitVideoEdit=async()=>{
+    if(!videoEdit||busyRef.current||working)return;
+    const selected=videoEdit;
+    const model=videoEditModel;
+    if(selected.mode==="custom"&&(!model||!model.supports_image_to_video)){
+      setError("Choose a video model that can animate your manga page.");return;
+    }
+    busyRef.current=true;setBusy(true);setError("");setNotice("");
+    try{
+      if(read<Pending|null>("mangaka-pending",null))throw new Error("A previous submission is unconfirmed. Use Recover submission first.");
+      const payload:Record<string,unknown>={prompt:selected.prompt,selection_mode:selected.mode,
+        idempotency_key:crypto.randomUUID()};
+      if(model?.supports_audio_toggle)payload.generate_audio=selected.audio;
+      if(selected.mode==="custom"&&model){payload.architecture=model.architecture;payload.model_id=model.model_id;}
+      for(const key of ["duration","resolution","aspect_ratio"]){
+        if(selected.mode==="custom"&&selected.params[key])payload[key]=selected.params[key];
+      }
+      const path="/generations/"+selected.job.id+"/reanimate";
+      save("mangaka-pending",{path,payload});
+      const next=await post<Job>(path,payload);
+      remove("mangaka-pending");merge([next]);chooseJob(next);setVideoEdit(null);
+    }catch(e){if(submissionRejected(e))remove("mangaka-pending");setError(errorText(e));}finally{busyRef.current=false;setBusy(false);}
+  };
   const composerBlock=<form className="composer" onSubmit={submit}>
-    {target&&<div className="target-bar"><span>{action==="refine"?"Refining":"Editing"} {kind} · {label(target.model_id)}</span><button type="button" aria-label="Cancel editing" onClick={()=>{setTarget(null);setAction("create");setKind("manga");setDraft(old=>({...old,prompt:""}));}}>×</button></div>}
-    <label className="sr-only" htmlFor="story-prompt">{action==="refine"?"What would you like to change?":action==="edit_prompt"?"Edit the original story":"What story do you want to create?"}</label>
-    <textarea ref={composer} id="story-prompt" value={draft.prompt} disabled={!ready} onChange={e=>setDraft(old=>({...old,prompt:e.target.value}))} placeholder={action==="refine"?"What would you like to change?":action==="edit_prompt"?"Edit the original story":"A cat watching rain from a cozy window…"} maxLength={6000} rows={3}/>
+    {target&&<div className="target-bar"><span>{actionLabels[action]} {kind} · {label(target.model_id)}</span><button type="button" aria-label="Cancel editing" onClick={()=>{setTarget(null);setAction("create");setKind("manga");setDraft(old=>({...old,prompt:""}));}}>×</button></div>}
+    <label className="sr-only" htmlFor="story-prompt">{action==="refine"?"What would you like to change?":action==="edit_prompt"?"Rewrite the story":"What story do you want to create?"}</label>
+    <textarea ref={composer} id="story-prompt" value={draft.prompt} disabled={!ready} onChange={e=>setDraft(old=>({...old,prompt:e.target.value}))} placeholder={action==="refine"?"What would you like to change?":action==="edit_prompt"?"Rewrite the story":"A cat watching rain from a cozy window…"} maxLength={6000} rows={3}/>
     {draft.reference&&<div className="attachment"><img src={draft.reference.url} alt="Attached reference"/><span>Image reference</span><button type="button" aria-label="Remove reference" onClick={()=>setDraft(old=>({...old,reference:null,pendingAsset:undefined}))}>×</button></div>}
-    <div className="composer-footer"><div className="composer-tools"><button type="button" className="attachment-control" aria-label="Add reference" title="Add reference" disabled={uploading||busy||kind==="anime"||action==="edit_prompt"} onClick={()=>referenceInput.current?.click()}>+</button>{!workspace&&!project&&<button type="button" className="cast-add" disabled={!ready||locked||castLoading} onClick={()=>setCastEditor({})}>+ Character</button>}<div className="composer-mode" role="group" aria-label="Creation mode"><button type="button" aria-pressed={mode==="auto"} className={mode==="auto"?"mode active-mode":"mode"} onClick={()=>switchMode("auto")}>Auto</button><button type="button" aria-pressed={mode==="custom"} className={mode==="custom"?"mode active-mode":"mode"} onClick={()=>switchMode("custom")}>Choose models</button></div>{kind==="manga"&&formatControl("manga")}</div><button type="submit" className="primary composer-submit" disabled={!ready||locked||castLoading||!draft.prompt.trim()}>{uploading?"Uploading…":busy?"Saving…":action==="refine"?"Refine":action==="edit_prompt"?"Create new version":"Create manga"} <span>→</span></button></div>
+    {workspace&&kind==="manga"&&<div className="sidebar-format">{formatControl("manga")}</div>}
+    <div className="composer-footer"><div className="composer-tools"><button type="button" className="attachment-control" aria-label="Add reference" title="Add reference" disabled={uploading||busy||kind==="anime"||action==="edit_prompt"} onClick={()=>referenceInput.current?.click()}>+</button>{!workspace&&!project&&<button type="button" className="cast-add" disabled={!ready||locked||castLoading} onClick={()=>setCastEditor({})}>+ Character</button>}<div className="composer-mode" role="group" aria-label="Creation mode"><button type="button" aria-pressed={mode==="auto"} className={mode==="auto"?"mode active-mode":"mode"} onClick={()=>switchMode("auto")}>Auto</button><button type="button" aria-pressed={mode==="custom"} className={mode==="custom"?"mode active-mode":"mode"} onClick={()=>switchMode("custom")}>Choose models</button></div>{kind==="manga"&&!workspace&&formatControl("manga")}</div><div className="composer-action"><button type="submit" className="primary composer-submit" title={estimateText(kind,kind==="anime"&&action==="refine"&&mode==="custom")} aria-description={estimateText(kind,kind==="anime"&&action==="refine"&&mode==="custom")} disabled={!ready||locked||castLoading||!draft.prompt.trim()}>{uploading?"Uploading…":busy?"Saving…":actionLabels[action]} <span>→</span></button></div></div>
   </form>;
+  if(!ready)return <main className="studio-loading" role="status">Loading your studio…</main>;
   return <div className="shell">
     <MangaAtmosphere welcome={!workspace} working={working}/>
     <header className="topbar"><button className="brand" onClick={newStory}><span className="brand-mark">漫</span><span>Mangaka<span className="brand-ai"> AI</span></span></button><nav aria-label="Studio navigation"><ThemeControl/><button className="text-button" disabled={!ready||busy||uploading} onClick={()=>setHistory(true)}>My stories {projects.length>0&&<small>{projects.length}</small>}</button><button className="outline" disabled={!ready||busy||uploading} onClick={newStory}>＋ New story</button></nav></header>
@@ -327,13 +406,25 @@ export default function Studio(){
       </>:<>
       <div className="workspace-title"><div><span className="eyebrow">YOUR STUDIO</span><h1>{project?.title}</h1></div><button className="outline" disabled={uploading||busy||working} onClick={()=>mangaInput.current?.click()}>↑ Upload manga</button></div>
       {castStrip}
-      <div className="studio-grid"><aside className="conversation"><h2>Creative conversation</h2><div className="conversation-list">{scoped.length===0&&<p className="muted">Describe your story to begin.</p>}{scoped.map(j=><button key={j.id} className={"conversation-entry "+((j.id===manga?.id||j.id===anime?.id)?"entry-selected":"")} onClick={()=>chooseJob(j)}><span className="entry-kind">{j.type==="manga"?"▤ Manga":"▷ Anime"} · {j.action.replace("_"," ")}</span><strong>{j.user_prompt|| (j.origin==="uploaded"?"Uploaded manga":"Bring to life")}</strong><span className="entry-status">{j.status.replace("_"," ")}</span></button>)}</div>{target&&action==="refine"&&<div className="chips compact">{(kind==="anime"?["Slower camera","Smoother motion","More dramatic"]:["Add rain","More dramatic","Brighter mood"]).map(p=><button className="chip" key={p} onClick={()=>setDraft(old=>({...old,prompt:p}))}>{p}</button>)}</div>}{composerBlock}{working&&<p className="muted">Your creation is saved. Start another story anytime.</p>}</aside>
-      <div className="preview-grid"><Preview job={manga} kind="manga" versions={mangaVersions} onSelect={chooseJob} onAction={beginAction} onAnimate={()=>void run("anime","create")} videoFormat={formatControl("anime")} onStop={j=>void stop(j)} onDownload={j=>void download(j)} onZoom={setZoom} mode={mode} busy={locked} onSaveCharacter={source=>{if(castLoading){setNotice("Your cast is loading. Try again shortly.");return;}setCastEditor({source});}}/><Preview job={anime} kind="anime" sourceUrl={manga?.status==="completed"&&!manga.expired?manga.output_url||undefined:undefined} versions={animeVersions} onSelect={chooseJob} onAction={beginAction} onAnimate={()=>{}} onStop={j=>void stop(j)} onDownload={j=>void download(j)} onZoom={setZoom} mode={mode} busy={locked}/></div></div></>}
+      <div className="studio-grid"><aside className="conversation"><h2>Creative conversation</h2><div className="conversation-list">{scoped.length===0&&<p className="muted">Describe your story to begin.</p>}{scoped.map(j=><button key={j.id} className={"conversation-entry "+((j.id===manga?.id||j.id===anime?.id)?"entry-selected":"")} onClick={()=>chooseJob(j)}><span className="entry-kind">{j.type==="manga"?"▤ Manga":"▷ Anime"} · {actionLabels[j.action]}</span><strong>{j.user_prompt|| (j.origin==="uploaded"?"Uploaded manga":"Bring to life")}</strong><span className="entry-status">{j.status.replace("_"," ")}</span></button>)}</div>{target&&action==="refine"&&<div className="chips compact">{(kind==="anime"?["Slower camera","Smoother motion","More dramatic"]:["Add rain","More dramatic","Brighter mood"]).map(p=><button className="chip" key={p} onClick={()=>setDraft(old=>({...old,prompt:p}))}>{p}</button>)}</div>}{composerBlock}{working&&<p className="muted">Your creation is saved. Start another story anytime.</p>}</aside>
+      <div className="preview-grid"><Preview iterationCost={iterationCost} job={manga} kind="manga" versions={mangaVersions} onSelect={chooseJob} onAction={beginAction} onAnimate={()=>void run("anime","create")} gemEstimate={estimateText("anime")} videoFormat={formatControl("anime")} onStop={j=>void stop(j)} onDownload={j=>void download(j)} onZoom={setZoom} mode={mode} busy={locked} onSaveCharacter={source=>{if(castLoading){setNotice("Your cast is loading. Try again shortly.");return;}setCastEditor({source});}}/><Preview iterationCost={iterationCost} job={anime} kind="anime" onChangeVideo={openVideoEdit} sourceUrl={manga?.status==="completed"&&!manga.expired?manga.output_url||undefined:undefined} versions={animeVersions} onSelect={chooseJob} onAction={beginAction} onAnimate={()=>{}} onStop={j=>void stop(j)} onDownload={j=>void download(j)} onZoom={setZoom} mode={mode} busy={locked}/></div></div></>}
     </main>
     <footer className="footer">Mangaka AI <span>Made for storytellers.</span><span>Powered by Mage</span></footer>
     {castEditor&&<CharacterDrawer key={castEditor.character?.id||castEditor.source?.id||"new"} ensureProject={ensureProject} editor={castEditor} pages={mangaVersions.filter(j=>j.status==="completed"&&!j.expired&&j.output_url)} onClose={()=>setCastEditor(null)} onSaved={saveCharacter}/>}
-    {advanced&&<div className="overlay" onClick={()=>setAdvanced(false)}><section className="drawer" role="dialog" aria-modal="true" aria-label="Choose models" onClick={e=>e.stopPropagation()}><div className="drawer-head"><h2>Choose models</h2><button className="close" onClick={()=>setAdvanced(false)} aria-label="Close models">×</button></div><p className="muted">Choose how your next creation is made.</p><input className="search" placeholder="Search models" aria-label="Search models" value={search} onChange={e=>setSearch(e.target.value)}/>{(["manga","anime"] as Kind[]).map(k=>{const m=chosen(k);const filtered=catalog?.models.filter(x=>compatible(x,k)&&(!search||x.name.toLowerCase().includes(search.toLowerCase())||keyFor(x)===choices[k].model))||[];return <div className="model-section" key={k}><label>{k==="manga"?"Image model":"Video model"}</label><select aria-label={k==="manga"?"Image model":"Video model"} value={choices[k].model} onChange={e=>{const next=filtered.find(x=>keyFor(x)===e.target.value);if(next)pick(k,next);}}><option value="">Choose a compatible model</option>{filtered.map(x=><option key={keyFor(x)} value={keyFor(x)}>{x.name}</option>)}</select>{m&&<><p>{m.description}</p>{!compatible(m,k)&&<p className="error-text">Choose a compatible model for this action.</p>}<span className="muted">{m.default_gems??"Unknown"} Gems · default configuration</span>{k==="anime"&&action==="refine"&&<p>{m.supports_video_edit?"Edit existing video":"Create a new take"}</p>}<div className="param-grid">{([["duration",m.durations],["resolution",m.resolutions],["aspect_ratio",m.aspect_ratios]] as [string,string[]][]).filter(([,values])=>values.length>0).map(([param,values])=><label key={param}>{param.replace("_"," ")}<select aria-label={(k==="anime"?"Video ":"Image ")+param.replace("_"," ")} disabled={values.length===1} value={values.length===1?values[0]:String(choices[k].params[param]??"")} onChange={e=>setChoices(old=>({...old,[k]:{...old[k],params:{...old[k].params,[param]:e.target.value}}}))}>{values.length>1&&<option value="">Default</option>}{values.map(v=><option key={v}>{v}</option>)}</select></label>)}</div>{k==="anime"&&m.supports_audio_toggle&&<label className="audio-option"><input type="checkbox" aria-label="Audio" checked={typeof choices[k].params.generate_audio==="boolean"?Boolean(choices[k].params.generate_audio):m.audio_default??false} onChange={e=>setChoices(old=>({...old,[k]:{...old[k],params:{...savedParams(old[k].params),generate_audio:e.target.checked}}}))}/><span>Audio <small>Ambient sound and effects</small></span></label>}</>}</div>;})}{!catalog&&(catalogLoading?<p role="status">Loading models...</p>:<div role="alert"><p>{catalogError||"Model choices are temporarily unavailable."}</p><button className="outline" onClick={()=>void reloadCatalog()}>Retry loading models</button></div>)}<button className="primary full" onClick={()=>setAdvanced(false)}>Done</button><button className="text-button" onClick={()=>switchMode("auto")}>Return to Auto</button></section></div>}
-    {history&&<div className="overlay" onClick={()=>setHistory(false)}><section className="drawer" role="dialog" aria-modal="true" aria-label="My stories" onClick={e=>e.stopPropagation()}><div className="drawer-head"><h2>My stories</h2><button className="close" aria-label="Close stories" onClick={()=>setHistory(false)}>×</button></div><button className="primary full" onClick={newStory}>＋ New story</button>{projects.map(p=><button className="story-row" key={p.id} onClick={()=>void openProject(p.id).catch(e=>setError(errorText(e)))}><strong>{p.title}</strong><span>{jobs.some(j=>j.project_id===p.id&&active(j))?"In progress":new Date(p.created_at).toLocaleDateString()}</span></button>)}</section></div>}
+    {videoEdit&&<div className="overlay" onClick={()=>setVideoEdit(null)}><section className="drawer video-edit-drawer" role="dialog" aria-modal="true" aria-label="Change the video" onClick={event=>event.stopPropagation()}>
+      <div className="drawer-head"><h2>Change the video</h2><button className="close" aria-label="Close video editor" onClick={()=>setVideoEdit(null)}>&times;</button></div>
+      <label className="video-edit-label" htmlFor="video-edit-prompt">What should change?</label>
+      <textarea id="video-edit-prompt" value={videoEdit.prompt} maxLength={6000} placeholder="e.g., Faster camera pan, heavier rain, no dialogue" onChange={event=>setVideoEdit(old=>old&&({...old,prompt:event.target.value}))}/>
+      <div className="video-edit-chips">{["More dynamic motion","Heavier rain","Slower & moody","Closer camera framing"].map(value=><button type="button" className="chip" key={value} onClick={()=>setVideoEdit(old=>old&&({...old,prompt:[old.prompt.trim(),value].filter(Boolean).join(". ")}))}>{value}</button>)}</div>
+      <div className="video-edit-options"><label>Mode<select aria-label="Video edit mode" value={videoEdit.mode} onChange={event=>setVideoEdit(old=>old&&({...old,mode:event.target.value as Mode}))}><option value="auto">Auto</option><option value="custom">Choose models</option></select></label>
+      {videoEdit.mode==="custom"&&<><label>Video model<select aria-label="Change video model" value={videoEdit.model} onChange={event=>{const model=catalog?.models.find(item=>keyFor(item)===event.target.value);if(model)setVideoEdit(old=>old&&({...old,model:keyFor(model),params:modelDefaults(model),audio:model.audio_default??false}));}}>{catalog?.models.filter(model=>model.type==="video"&&model.supports_image_to_video).map(model=><option key={keyFor(model)} value={keyFor(model)}>{model.name}</option>)}</select></label>
+      {videoEditModel&&([['duration',videoEditModel.durations],['resolution',videoEditModel.resolutions],['aspect_ratio',videoEditModel.aspect_ratios]] as [string,string[]][]).filter(([,values])=>values.length>0).map(([key,values])=><label key={key}>{key.replace('_',' ')}<select aria-label={'Change video '+key.replace('_',' ')} value={String(videoEdit.params[key]??videoEditModel.defaults[key]??values[0])} onChange={event=>setVideoEdit(old=>old&&({...old,params:{...old.params,[key]:event.target.value}}))}>{values.map(value=><option key={value} value={value}>{value}</option>)}</select></label>)}</>}
+      {videoEditModel?.supports_audio_toggle&&<label className="audio-option"><input type="checkbox" checked={videoEdit.audio} aria-label="Video audio" onChange={event=>setVideoEdit(old=>old&&({...old,audio:event.target.checked}))}/><span>Audio <small>Native audio can feel more animatic; turn off for smoother motion.</small></span></label>}</div>
+      <p className="muted">Uses your same manga page&mdash;no extra manga Gems.</p>
+      <button className="primary full" disabled={busy||working} title={videoEditPrice} aria-description={videoEditPrice} onClick={()=>void submitVideoEdit()}>Create new cut &rarr;</button>
+    </section></div>}
+    {advanced&&<div className="overlay" onClick={()=>setAdvanced(false)}><section className="drawer" role="dialog" aria-modal="true" aria-label="Choose models" onClick={e=>e.stopPropagation()}><div className="drawer-head"><h2>Choose models</h2><small className="balance-note">{remainingGems===null?"Shared demo balance":remainingGems.toLocaleString("en-US")+" Gems left"}</small><button className="close" onClick={()=>setAdvanced(false)} aria-label="Close models">×</button></div><p className="muted">Choose how your next creation is made.</p><input className="search" placeholder="Search models" aria-label="Search models" value={search} onChange={e=>setSearch(e.target.value)}/>{(["manga","anime"] as Kind[]).map(k=>{const m=chosen(k);const filtered=catalog?.models.filter(x=>compatible(x,k)&&(!search||x.name.toLowerCase().includes(search.toLowerCase())||keyFor(x)===choices[k].model))||[];return <div className="model-section" key={k}><label>{k==="manga"?"Image model":"Video model"}</label><select aria-label={k==="manga"?"Image model":"Video model"} value={choices[k].model} onChange={e=>{const next=filtered.find(x=>keyFor(x)===e.target.value);if(next)pick(k,next);}}><option value="">Choose a compatible model</option>{filtered.map(x=><option key={keyFor(x)} value={keyFor(x)}>{x.name}</option>)}</select>{m&&<><p>{m.description}</p><p className="drawer-estimate" aria-live="polite">{estimateText(k,k==="anime"&&action==="refine")}</p>{!compatible(m,k)&&<p className="error-text">Choose a compatible model for this action.</p>}<span className="muted">{m.default_gems??"Unknown"} Gems · default configuration</span>{k==="anime"&&action==="refine"&&<p>{m.supports_video_edit?"Edit existing video":"Create a new take"}</p>}<div className="param-grid">{([["duration",m.durations],["resolution",m.resolutions],["aspect_ratio",m.aspect_ratios]] as [string,string[]][]).filter(([,values])=>values.length>0).map(([param,values])=><label key={param}>{param.replace("_"," ")}<select aria-label={(k==="anime"?"Video ":"Image ")+param.replace("_"," ")} disabled={values.length===1} value={values.length===1?values[0]:String(choices[k].params[param]??"")} onChange={e=>setChoices(old=>({...old,[k]:{...old[k],params:{...old[k].params,[param]:e.target.value}}}))}>{values.length>1&&<option value="">Default</option>}{values.map(v=><option key={v}>{v}</option>)}</select></label>)}</div>{k==="anime"&&m.supports_audio_toggle&&<label className="audio-option"><input type="checkbox" aria-label="Audio" checked={typeof choices[k].params.generate_audio==="boolean"?Boolean(choices[k].params.generate_audio):m.audio_default??false} onChange={e=>setChoices(old=>({...old,[k]:{...old[k],params:{...savedParams(old[k].params),generate_audio:e.target.checked}}}))}/><span>Audio <small>Ambient sound and effects</small></span></label>}</>}</div>;})}{!catalog&&(catalogLoading?<p role="status">Loading models...</p>:<div role="alert"><p>{catalogError||"Model choices are temporarily unavailable."}</p><button className="outline" onClick={()=>void reloadCatalog()}>Retry loading models</button></div>)}<button className="primary full" onClick={()=>setAdvanced(false)}>Done</button><button className="text-button" onClick={()=>switchMode("auto")}>Return to Auto</button></section></div>}
+    {history&&<div className="overlay" onClick={()=>setHistory(false)}><section className="drawer" role="dialog" aria-modal="true" aria-label="My stories" onClick={e=>e.stopPropagation()}><div className="drawer-head"><h2>My stories</h2><button className="close" aria-label="Close stories" onClick={()=>setHistory(false)}>×</button></div><button className="primary full" onClick={newStory}>＋ New story</button>{projects.length===0&&storiesLoaded&&<p className="muted">Stories you make will live here</p>}{projects.map(p=>{const thumbnail=jobs.filter(j=>j.project_id===p.id&&j.type==="manga"&&j.status==="completed"&&!j.expired&&j.output_url).at(-1)?.output_url||p.thumbnail_url;return <button className="story-row" key={p.id} onClick={()=>void openProject(p.id).catch(e=>setError(errorText(e)))}>{thumbnail&&<img src={thumbnail} alt="" loading="lazy" onError={e=>{e.currentTarget.hidden=true;}}/>}<strong>{p.title}</strong><span>{jobs.some(j=>j.project_id===p.id&&active(j))?"In progress":new Date(p.created_at).toLocaleDateString()}</span></button>;})}</section></div>}
     {zoom&&<div className="lightbox" role="dialog" aria-modal="true" aria-label="Manga preview" onClick={()=>setZoom(null)}><button className="close" aria-label="Close manga preview" onClick={()=>setZoom(null)}>×</button><img src={zoom} alt="Enlarged manga"/></div>}
   </div>;
 }

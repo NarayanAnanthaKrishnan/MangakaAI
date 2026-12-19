@@ -39,6 +39,68 @@ APPROVED_MODELS = (
 )
 
 
+STRENGTHS = {
+    "anima-v1": "Turn a written scene into an anime-style illustration.",
+    "cherry-2-pro": "Rework the motion and composition of an existing clip.",
+    "flux2-dev": "Explore textured illustrations and expressive linework.",
+    "gpt-image-2.6-flare": "Turn detailed story directions into a composed manga page.",
+    "lemon-2": "Animate a continuous scene with dialogue and ambient sound.",
+    "magi-2.0": "Turn a still scene into a high-resolution moving shot.",
+    "mango-v4": "Draw expressive panels and revise them with a reference image.",
+    "melon-pro": "Bring a page to life with camera movement and native sound.",
+    "minimax-h3": "Animate a still illustration into a short story beat.",
+    "minimax-h3-image": "Quickly sketch a new visual take on your story.",
+    "nano-banana-v3": "Keep recurring characters recognizable across manga panels.",
+    "seedream-5.5": "Build atmospheric scenes with detailed backgrounds.",
+    "wan-3.0": "Pair character motion with scene sound.",
+}
+
+# Recorded benchmark settings and charges, used for approximate pre-submit estimates.
+BENCHMARK_PRICES = {
+    "anima-v1": [
+        {"audio": None, "gems": 20, "resolution": "1k", "seconds": 0},
+    ],
+    "cherry-2-pro": [
+        {"audio": None, "gems": 1733, "resolution": "720p", "seconds": 5},
+    ],
+    "flux2-dev": [
+        {"audio": None, "gems": 40, "resolution": "1k", "seconds": 0},
+    ],
+    "gpt-image-2.6-flare": [
+        {"audio": None, "gems": 76, "resolution": "2K", "seconds": 0},
+    ],
+    "lemon-2": [
+        {"audio": True, "gems": 1113, "resolution": "720p", "seconds": 5},
+    ],
+    "magi-2.0": [
+        {"audio": None, "gems": 600, "resolution": "1080p", "seconds": 5},
+    ],
+    "mango-v4": [
+        {"audio": None, "gems": 42, "resolution": "2K", "seconds": 0},
+    ],
+    "melon-pro": [
+        {"audio": True, "gems": 604, "resolution": "720p", "seconds": 5},
+        {"audio": True, "gems": 1129, "resolution": "720p", "seconds": 10},
+        {"audio": False, "gems": 1050, "resolution": "720p", "seconds": 10},
+    ],
+    "minimax-h3": [
+        {"audio": None, "gems": 370, "resolution": "720p", "seconds": 5},
+    ],
+    "minimax-h3-image": [
+        {"audio": None, "gems": 15, "resolution": "2k", "seconds": 0},
+    ],
+    "nano-banana-v3": [
+        {"audio": None, "gems": 76, "resolution": "2K", "seconds": 0},
+    ],
+    "seedream-5.5": [
+        {"audio": None, "gems": 42, "resolution": "2K", "seconds": 0},
+    ],
+    "wan-3.0": [
+        {"audio": True, "gems": 840, "resolution": "720p", "seconds": 5},
+    ],
+}
+
+
 def benchmark_fixture(architecture, variant, kind):
     result = fixture(architecture, variant, kind, [variant], reference=architecture != "anima",
                      video=architecture in {"lemon", "cherry"})
@@ -51,7 +113,7 @@ def benchmark_fixture(architecture, variant, kind):
         result["input_schema"]["properties"]["resolution"]["enum"] = result["options"]["resolution"]
     if kind == "video":
         result["options"]["duration"].append("8")
-    result["options"]["aspect_ratio"].append("9:16")
+    result["options"]["aspect_ratio"].extend(["9:16", "3:4"])
     return result
 
 
@@ -111,9 +173,12 @@ def normalize(payload):
             video_field = video.get("field")
             defaults = {key: base.get(key) if base.get(key) in values else values[0]
                         for key, values in valid.items() if values}
+            durations = sorted((v for v in valid.get("duration", []) if str(v).isdigit()), key=int)
+            if durations:
+                defaults["duration"] = next((v for v in durations if int(v) >= 10), durations[-1])
             models.append({
                 "architecture": arch["id"], "model_id": variant, "name": variant.replace("-", " ").title(),
-                "type": arch["type"], "description": arch.get("description", ""),
+                "type": arch["type"], "description": STRENGTHS.get(variant, "Create an illustration or animation from your story."), "estimates": BENCHMARK_PRICES.get(variant, []),
                 "options": valid, "defaults": defaults, "default_gems": arch.get("gems"),
                 "price_is_architecture_default": True, "max_references": max_refs,
                 "reference_field": reference, "additional_reference_field": refs.get("additional_field") if reference else None,

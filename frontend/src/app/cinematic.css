@@ -442,3 +442,52 @@ input, select, textarea { color: var(--ink); }
   .floating-right { transform: rotate(8deg); }
   .primary:hover:not(:disabled), .primary:active:not(:disabled) { transform: none; }
 }
+
+.studio-loading { min-height: 100dvh; display: grid; place-items: center; color: var(--muted); }
+.studio-grid > *, .preview-grid > *, .media-frame, .manga-sheet, .image-zoom { min-width: 0; }
+.preview-actions { flex-wrap: wrap; }
+.media-frame:has(.image-zoom), .media-frame:has(video) { height: min(60dvh, 570px); min-height: 0; grid-template: minmax(0,1fr) / minmax(0,1fr); }
+.media-frame .image-zoom, .media-frame .manga-photo, .media-frame .manga-sheet {
+  min-height: 0; min-width: 0; grid-template: minmax(0,1fr) / minmax(0,1fr);
+}
+.media-frame video, .media-frame img { min-width: 0; min-height: 0; max-width: 100%; max-height: 100%; object-fit: contain; }
+.composer { container-type: inline-size; }
+.composer .composer-footer { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 4px 8px; }
+.composer-tools { min-width: 0; flex-wrap: wrap; }
+.composer-submit { white-space: nowrap; }
+@container (max-width: 370px) {
+  .composer .composer-footer { grid-template-columns: minmax(0,1fr); }
+  .composer-footer .composer-submit { justify-self: end; }
+}
+.story-row:has(img:not([hidden])) { display: grid; grid-template-columns: 48px minmax(0,1fr); column-gap: 12px; }
+.story-row img { width: 48px; height: 56px; object-fit: cover; grid-row: span 2; border-radius: 5px; }
+
+
+.composer .composer-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.composer .composer-tools { flex: 1 1 auto; }
+.composer-action { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; margin-left: auto; flex: 0 0 auto; }
+.composer-action .composer-submit { width: auto; margin: 0; }
+.conversation .composer-footer { display: flex; align-items: center; }
+.conversation .composer-tools { flex-basis: 100%; }
+.conversation .composer-action { margin-left: auto; }
+.drawer-head .balance-note { margin: 0 8px 0 auto; white-space: nowrap; }
+
+.primary[title], .preview-actions button[title] { cursor: pointer; }
+
+.balance-note, .drawer-estimate { color: var(--muted); font-size: 11px; line-height: 1.4; }
+
+.conversation .composer-footer { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.conversation .composer-tools { display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: 6px; width: 100%; min-width: 0; }
+.conversation .attachment-control { flex: 0 0 34px; width: 34px; height: 34px; }
+.conversation .composer-mode { display: flex; flex-wrap: nowrap; min-width: 0; margin: 0; }
+.conversation .composer-mode .mode { padding: 6px 8px; font-size: 11px; white-space: nowrap; }
+.conversation .composer-action { width: 100%; margin: 0; }
+.conversation .composer-action .composer-submit { width: 100%; min-height: 40px; justify-content: center; white-space: nowrap; }
+.sidebar-format { margin: 4px 0 8px; }
+.video-edit-drawer textarea { width: 100%; min-height: 120px; resize: vertical; border: 1px solid var(--line-strong); border-radius: 9px; padding: 12px; background: var(--white); color: var(--ink); }
+.video-edit-label { display: block; margin: 12px 0 7px; font-size: 13px; }
+.video-edit-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.video-edit-options { display: grid; gap: 10px; margin-bottom: 15px; }
+.video-edit-options > label:not(.audio-option) { display: grid; gap: 5px; font-size: 12px; text-transform: capitalize; }
+.video-edit-options select { width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--white); color: var(--ink); }
+.video-edit-drawer > .muted { font-size: 12px; margin: 12px 0; }
