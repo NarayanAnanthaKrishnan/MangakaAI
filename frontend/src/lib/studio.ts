@@ -22,6 +22,15 @@ export type Model = {architecture:string;model_id:string;name:string;description
 export type Catalog = {models:Model[];auto:Record<Kind,{architecture:string;model_id:string;params:ModelParams}>};
 export type Ticket = Asset & {upload_url:string;method:string;headers:Record<string,string>;fallback_url?:string;fallback_max_bytes?:number;storage_fallback_url?:string|null};
 export type Pending = {path:string;payload:Record<string,unknown>};
+export const MAX_UPLOAD_MB = 100;
+export const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
+export const UPLOAD_IMAGE_TYPES = ["image/jpeg", "image/png"] as const;
+export function uploadValidationError(file: File): string | null {
+  if (!UPLOAD_IMAGE_TYPES.some(type => type === file.type)) return "Please choose a PNG or JPG image.";
+  if (file.size === 0) return "This image is empty. Please choose another one.";
+  if (file.size > MAX_UPLOAD_BYTES) return `This image is too large. Please choose one up to ${MAX_UPLOAD_MB} MB.`;
+  return null;
+}
 export const active = (j:Job) => j.status==="queued" || j.status==="in_progress";
 export class ApiError extends Error { constructor(message:string, public status:number, public code?:string){super(message);} }
 export function submissionRejected(error:unknown):boolean {
@@ -68,7 +77,8 @@ async function uploadComplete(assetId:string):Promise<Asset>{
 }
 
 export async function uploadImage(file:File,onTicket?:(ticket:Ticket)=>void):Promise<Asset>{
-  if(!["image/jpeg","image/png"].includes(file.type)||file.size===0||file.size>100*1024*1024)throw new Error("Choose a JPEG or PNG image up to 100 MB.");
+  const invalid = uploadValidationError(file);
+  if (invalid) throw new Error(invalid);
   let ticket:Ticket;
   try {
     ticket=await post<Ticket>("/uploads/sign",{content_type:file.type,size:file.size});

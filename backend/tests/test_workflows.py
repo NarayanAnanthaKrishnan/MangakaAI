@@ -92,6 +92,12 @@ def test_upload_reference_and_isolation(client):
     assert any(m["model_id"] == "anima-v1" and not m["supports_image_edit"] for m in models)
 
 
+def test_upload_sign_rejects_oversized_image(client):
+    response = client.post("/api/uploads/sign", json={"content_type": "image/png", "size": 100 * 1024 * 1024 + 1})
+    assert response.status_code == 413
+    assert "100 MB" in response.json()["detail"]
+
+
 def test_manga_edit_regenerate(client):
     project = new_project(client)
     root = create_manga(client,project)

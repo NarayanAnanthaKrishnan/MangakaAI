@@ -1,5 +1,9 @@
 # Mangaka AI implementation handoff
 
+## Final demo UI polish
+
+`NEXT_PUBLIC_SHOW_GEM_BALANCE` defaults to hidden; set it to `true` in a self-hosted frontend build to display the shared balance. `GemEstimateTooltip` provides theme-aware, keyboard-accessible Gem estimates on paid submit controls, with a touch caption. Manga owns page changes, new drawings, story rewriting, Cast saving, and manga download; Anime owns video changes and MP4 download. Both cards keep their own version arrows. Backend Gem accounting and admission limits are unchanged.
+
 ## Production hardening checkpoint
 
 - The public reviewer link uses a shared 50,000-Gem review budget, configured by `REVIEW_GEM_BUDGET` and `REVIEW_BUDGET_START`, with no per-session, daily, or generation-count quotas. Admission counts recorded charges less refunds and protects uncertain submissions. Because the REST API reports exact cost after submission, the final accepted job may cross the budget threshold. Keep Mage automatic top-up off. Existing historical outputs and free uploads remain accessible after budget exhaustion.

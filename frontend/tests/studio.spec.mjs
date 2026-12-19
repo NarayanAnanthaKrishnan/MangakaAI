@@ -147,6 +147,38 @@ test("create, animate, refine and restore a story", async ({page}) => {
   await page.getByLabel("What would you like to change?").fill("More rain");
   await page.locator("form.composer").getByRole("button",{name:"Change this page"}).click();
   await expect(page.getByRole("button",{name:"Previous manga version"})).toBeEnabled({timeout:15000});
+  await expect(page.locator(".preview-manga").getByText("More",{exact:true})).toHaveCount(0);
+  await page.getByRole("button",{name:"Previous manga version"}).click();
+  await expect(page.locator(".preview-manga").getByText("More",{exact:true})).toHaveCount(0);
+  await expect(page.locator(".preview-manga").getByRole("button",{name:"Change this page"})).toHaveCount(1);
+  await expect(page.locator(".preview-anime .preview-actions").getByRole("button",{name:"Change this page"})).toHaveCount(0);
+  await page.locator(".conversation").getByRole("button",{name:"Rewrite the story"}).click();
+  await expect(page.locator("#story-prompt")).toHaveValue("A cat watching rain");
+});
+
+test("welcome upload shows its size limit on hover and focus", async ({page}) => {
+  await openStudio(page);
+  let signed = 0;
+  await page.route("**/api/uploads/sign", route => { signed++; return route.continue(); });
+  const upload = page.getByRole("button",{name:"Upload your own manga"});
+  await expect(upload).toHaveAttribute("aria-describedby");
+  await upload.hover();
+  await expect(page.getByRole("tooltip")).toContainText("Images up to 100 MB");
+  await page.mouse.move(0, 0);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await upload.focus();
+  await expect(page.getByRole("tooltip")).toContainText("PNG or JPG");
+  await page.evaluate(() => {
+    const chunk = new Blob([new Uint8Array(1024 * 1024)]);
+    const file = new File(Array(101).fill(chunk), "large.png", { type: "image/png" });
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    const input = document.querySelectorAll('input[type="file"]')[1];
+    input.files = transfer.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await expect(page.locator(".upload-inline-error")).toContainText("up to 100 MB");
+  expect(signed).toBe(0);
 });
 
 test("restore an attached reference before submitting", async ({page}) => {
@@ -183,11 +215,11 @@ test("save a story character, refresh cast selection, and generate another versi
   await openStudio(page);
   await page.getByLabel("What story do you want to create?").fill("A cat watching rain");
   await page.getByRole("button",{name:"Create manga"}).click();
-  await expect(page.getByRole("button",{name:"Save character"})).toBeVisible({timeout:15000});
-  await page.getByRole("button",{name:"Save character"}).click();
+  await expect(page.getByRole("button",{name:"Save to Cast"})).toBeVisible({timeout:15000});
+  await page.getByRole("button",{name:"Save to Cast"}).click();
   await page.getByLabel("Name", {exact:true}).fill("Akira");
   await page.getByLabel("What makes them recognizable?").fill("The cat by the window");
-  await page.getByRole("button",{name:"Save character"}).last().click();
+  await page.getByRole("dialog",{name:"Add character"}).getByRole("button",{name:"Save character"}).click();
   const chip=page.getByRole("button",{name:"Include Akira"});
   await expect(chip).toHaveAttribute("aria-pressed","true");
   await chip.click();
@@ -220,7 +252,7 @@ test("create a cast before the first manga and restore the draft", async ({page}
   await page.getByRole("button",{name:/Character/}).click();
   await page.getByLabel("Name",{exact:true}).fill("Hana");
   await page.getByLabel("Upload character portrait").setInputFiles(resolve("../backend/media/mock.png"));
-  await page.getByRole("button",{name:"Save character"}).click();
+  await page.getByRole("dialog",{name:"Add character"}).getByRole("button",{name:"Save character"}).click();
   const chip=page.getByRole("button",{name:"Include Hana"});
   await expect(chip).toHaveAttribute("aria-pressed","true");
   await expect(page).toHaveURL(/story=/);
@@ -345,14 +377,20 @@ test("startup, estimates, history and responsive preview bounds", async ({page})
   await page.getByRole("button",{name:"My stories"}).click();
   await expect(page.getByText("Stories you make will live here")).toBeVisible();
   await page.getByLabel("Close stories").click();
-  await expect(page.getByRole("button",{name:"Create manga"})).toHaveAttribute("title","~76 Gems");
-
+  await expect(page.getByRole("button",{name:"Create manga"})).toHaveAttribute("aria-description","~76 Gems");
   await page.getByLabel("What story do you want to create?").fill("Two lanterns at dusk");
+  await page.getByRole("button",{name:"Create manga"}).hover();
+  await expect(page.getByRole("tooltip")).toContainText("~76 Gems");
+  await page.getByRole("button",{name:"Create manga"}).focus();
+  await expect(page.getByRole("tooltip")).toBeVisible();
+
   await page.getByRole("button",{name:"Create manga"}).click();
   await expect(page.getByRole("button",{name:"Bring to life"})).toBeEnabled({timeout:15000});
   await page.getByRole("button",{name:"Bring to life"}).click();
   await expect(page.getByLabel("Anime preview")).toBeVisible({timeout:25000});
   await page.getByRole("button",{name:"Choose models"}).click();
+  await expect(page.getByText("4,321 Gems left")).toHaveCount(0);
+  await expect(page.getByText("default configuration")).toHaveCount(0);
   await expect(page.getByLabel("Video duration")).toHaveValue("10");
   for (const ratio of ["16:9","1:1","3:4","9:16"]) {
     await page.getByLabel("Image aspect ratio").selectOption(ratio);
@@ -362,22 +400,25 @@ test("startup, estimates, history and responsive preview bounds", async ({page})
   await page.getByLabel("Video resolution").selectOption("720p");
   await page.getByLabel("Audio",{exact:true}).check();
   const videoEstimate=page.locator(".model-section").last().locator(".drawer-estimate");
-  await expect(videoEstimate).toHaveText("~2,226 Gems");
+  await expect(videoEstimate).toContainText("~2,226 Gems");
   await page.getByLabel("Video duration").selectOption("5");
-  await expect(videoEstimate).toHaveText("~1,113 Gems");
+  await expect(videoEstimate).toContainText("~1,113 Gems");
   await page.getByLabel("Video resolution").selectOption("1080p");
-  await expect(videoEstimate).toHaveText("from ~1,113 Gems");
+  await expect(videoEstimate).toContainText("from ~1,113 Gems");
   await page.getByLabel("Video model").selectOption("melon/melon-pro");
   await page.getByLabel("Video resolution").selectOption("720p");
-  await expect(videoEstimate).toHaveText("~1,050 Gems");
+  await expect(videoEstimate).toContainText("~1,050 Gems");
   await page.getByLabel("Video model").selectOption("lemon/lemon-2");
   await page.getByLabel("Video resolution").selectOption("720p");
   await page.getByLabel("Audio",{exact:true}).check();
   await page.getByRole("button",{name:"Done",exact:true}).click();
-  for (const button of await page.locator(".preview-manga .preview-actions button[title]").all()) {
-    await expect(button).toHaveAttribute("title",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
+  await expect(page.locator(".preview-anime .preview-actions").getByRole("button",{name:"Change this page"})).toHaveCount(0);
+  await expect(page.locator(".preview-anime .preview-actions").getByRole("button",{name:"Same story, new drawing"})).toHaveCount(0);
+  await expect(page.locator(".preview-anime .preview-actions").getByRole("button",{name:"Rewrite the story"})).toHaveCount(0);
+  for (const button of await page.locator(".preview-manga .preview-actions button[aria-description]").all()) {
+    await expect(button).toHaveAttribute("aria-description",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
   }
-  await expect(page.locator(".preview-manga > .primary.full")).toHaveAttribute("title","~2,226 Gems");
+  await expect(page.locator(".preview-manga .gem-estimate-anchor > .primary.full")).toHaveAttribute("aria-description","~2,226 Gems");
   // Supply actual portrait, square and landscape media to the mounted viewers.
   for (const [w,h] of [[16,9],[1,1],[3,4],[9,16]]) {
     await page.evaluate(async ([w,h])=>{
@@ -407,7 +448,7 @@ test("startup, estimates, history and responsive preview bounds", async ({page})
   }
   await page.getByRole("button",{name:"Change this page",exact:true}).first().click();
   await page.getByLabel("What would you like to change?").fill("More rain");
-  await expect(page.locator(".conversation .composer-submit")).toHaveAttribute("title",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
+  await expect(page.locator(".conversation .composer-submit")).toHaveAttribute("aria-description",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
   for (const width of [390,1200,1280,1366,1440]) {
     await page.setViewportSize({width,height:850});
     const footer=page.locator(".conversation .composer-footer");
@@ -478,7 +519,7 @@ test("sidebar footer and manga-based video changes", async ({page})=>{
     expect(submit.y).toBeGreaterThan(tools.y+tools.height-1);
     expect(Math.abs(submit.width-footer.width)).toBeLessThan(3);
     expect(tools.x+tools.width).toBeLessThanOrEqual(footer.x+footer.width+1);
-    await expect(page.locator(".conversation .composer-submit")).toHaveAttribute("title",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
+    await expect(page.locator(".conversation .composer-submit")).toHaveAttribute("aria-description",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
     for(const theme of ["light","dark"]){
       await page.emulateMedia({colorScheme:theme,reducedMotion:"reduce"});
       const control=await page.locator(".conversation .composer-tools .composer-mode").boundingBox();
@@ -503,7 +544,7 @@ test("sidebar footer and manga-based video changes", async ({page})=>{
   await panel.getByLabel("What should change?").fill("Closer camera framing");
   await panel.getByRole("button",{name:"Heavier rain"}).click();
   await panel.getByLabel("Video audio").uncheck();
-  await expect(panel.getByRole("button",{name:"Create new cut"})).toHaveAttribute("title",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
+  await expect(panel.getByRole("button",{name:"Create new cut"})).toHaveAttribute("aria-description",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
   const request=page.waitForRequest(r=>r.url().endsWith("/reanimate")&&r.method()==="POST");
   await panel.getByRole("button",{name:"Create new cut"}).click();
   const body=(await request).postDataJSON();

@@ -261,6 +261,8 @@ input, select, textarea { color: var(--ink); }
 .workspace { animation: studio-entrance .38s ease-out both; }
 .workspace-title h1 { line-height: 1.12; margin-top: 5px; }
 .conversation, .preview-card { border-radius: 14px; padding: 17px; box-shadow: var(--shadow); }
+.conversation-rewrite { display: block; margin: -4px 0 14px auto; padding: 4px 2px; color: var(--red); font-size: 12px; font-weight: 600; }
+.conversation-rewrite:hover:not(:disabled) { text-decoration: underline; }
 .conversation-entry { border-color: var(--line); padding: 13px; border-radius: 9px; }
 .conversation-entry:hover { border-color: var(--line-strong); }
 .entry-selected { border-color: var(--accent-line); background: var(--accent-soft); box-shadow: inset 3px 0 var(--red); }
@@ -491,3 +493,44 @@ input, select, textarea { color: var(--ink); }
 .video-edit-options > label:not(.audio-option) { display: grid; gap: 5px; font-size: 12px; text-transform: capitalize; }
 .video-edit-options select { width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--white); color: var(--ink); }
 .video-edit-drawer > .muted { font-size: 12px; margin: 12px 0; }
+
+.model-choice-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 12px; margin-top: 10px; }
+.model-choice-heading strong { font-size: 15px; color: var(--ink); }
+.model-choice-heading .drawer-estimate { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 1px solid var(--accent-line); border-radius: 999px; background: var(--accent-soft); color: var(--ink); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.drawer-estimate > span { color: var(--red); font-size: 9px; }
+.gem-estimate-anchor { display: inline-flex; flex-direction: column; align-items: stretch; min-width: 0; }
+.conversation .composer-action .gem-estimate-anchor { width: 100%; }
+.preview-card > .gem-estimate-anchor, .video-edit-drawer > .gem-estimate-anchor { width: 100%; }
+.gem-estimate-tooltip { position: fixed; z-index: 60; width: 190px; min-height: 45px; padding: 9px 12px; border: 1px solid rgba(28,25,23,.16); border-radius: 9px; background: rgba(255,253,249,.95); color: #1c1917; backdrop-filter: blur(12px); box-shadow: 2px 3px 0 #46352c33, 0 12px 28px #241c171f; pointer-events: none; animation: gem-in .18s cubic-bezier(.2,.9,.2,1) both; transform-origin: bottom center; }
+.gem-estimate-tooltip::after { content: ""; position: absolute; left: var(--gem-arrow-x); bottom: -5px; width: 8px; height: 8px; transform: translateX(-50%) rotate(45deg); background: inherit; border-right: 1px solid rgba(28,25,23,.16); border-bottom: 1px solid rgba(28,25,23,.16); }
+.gem-estimate-tooltip.closing { animation: gem-out .12s ease-in both; }
+.gem-estimate-tooltip.below::after { top: -5px; bottom: auto; border: 0; border-left: 1px solid rgba(28,25,23,.16); border-top: 1px solid rgba(28,25,23,.16); }
+.gem-tooltip-main { display: flex; align-items: center; gap: 7px; font-size: 14px; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.gem-icon { color: #c73d34; font-size: 12px; animation: gem-pop .2s ease-out both; }
+.gem-tooltip-context { display: block; margin-top: 3px; padding-left: 19px; color: #70665b; font-size: 11px; line-height: 1.2; }
+:root[data-theme="dark"] .gem-estimate-tooltip { background: rgba(26,28,35,.95); color: #ece8df; border-color: #ffffff26; box-shadow: 0 16px 35px #05060b99, 0 0 22px #e25a5026; }
+:root[data-theme="dark"] .gem-estimate-tooltip::after { border-color: #ffffff26; }
+:root[data-theme="dark"] .gem-tooltip-context { color: #aaa9b2; }
+:root[data-theme="dark"] .gem-icon { color: #e25a50; }
+@keyframes gem-in { from { opacity: 0; transform: translateY(6px) scale(.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes gem-out { from { opacity: 1; transform: translateY(0) scale(1); } to { opacity: 0; transform: translateY(3px) scale(.98); } }
+@keyframes gem-pop { from { opacity: .55; transform: scale(.7); } to { opacity: 1; transform: scale(1); } }
+.gem-touch-caption { display: none; color: var(--muted); text-align: center; font-size: 10px; font-variant-numeric: tabular-nums; }
+@media (hover: none) { .gem-touch-caption { display: block; } }
+@media (prefers-reduced-motion: reduce) { .gem-estimate-tooltip { animation: gem-fade .15s ease-out both !important; } .gem-estimate-tooltip.closing { animation: gem-fade-out .12s ease-in both !important; } .gem-icon { animation: none !important; } }
+@keyframes gem-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes gem-fade-out { from { opacity: 1; } to { opacity: 0; } }
+.preview-actions .small-btn { min-height: 36px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; }
+.preview-actions .small-btn:active:not(:disabled) { transform: translate(1px,2px); }
+.audio-badge { border: 1px solid var(--accent-line); border-radius: 999px; padding: 2px 7px; color: var(--muted); font-size: 10px; white-space: nowrap; }
+.reanimate-button { background: var(--white); color: var(--red); box-shadow: none; }
+.reanimate-button:hover:not(:disabled) { background: var(--accent-soft); }
+.upload-limit-anchor, .upload-limit-control { display: inline-flex; }
+.upload-limit-tooltip { position: fixed; z-index: 60; width: 210px; min-height: 64px; padding: 10px 13px; border: 1px solid var(--border, var(--line)); border-radius: 9px; background: var(--surface, var(--white)); color: var(--ink); box-shadow: var(--shadow); pointer-events: none; animation: gem-in .18s ease-out both; transform-origin: bottom center; text-align: left; }
+.upload-limit-tooltip strong, .upload-limit-tooltip small { display: block; }
+.upload-limit-tooltip strong { font-size: 13px; }
+.upload-limit-tooltip small { margin-top: 3px; color: var(--muted); font-size: 11px; }
+.upload-limit-tooltip::after { content: ""; position: absolute; left: var(--upload-arrow-x); bottom: -5px; width: 8px; height: 8px; transform: translateX(-50%) rotate(45deg); background: inherit; border-right: 1px solid var(--border, var(--line)); border-bottom: 1px solid var(--border, var(--line)); }
+.upload-limit-tooltip.below::after { top: -5px; bottom: auto; border: 0; border-left: 1px solid var(--border, var(--line)); border-top: 1px solid var(--border, var(--line)); }
+.upload-inline-error { margin: 8px auto 0; max-width: 320px; color: var(--danger); font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .upload-limit-tooltip { animation: none; } }

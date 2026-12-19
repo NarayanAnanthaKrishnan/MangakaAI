@@ -217,11 +217,13 @@ def project_detail(project_id: str, request: Request):
 
 class UploadInput(BaseModel):
     content_type: Literal["image/jpeg", "image/png"]
-    size: int = Field(gt=0, le=MAX_UPLOAD)
+    size: int = Field(gt=0)
 
 
 @app.post("/api/uploads/sign")
 def sign_upload(data: UploadInput, request: Request):
+    if data.size > MAX_UPLOAD:
+        raise HTTPException(413, "This image is too large. Please choose one up to 100 MB.")
     asset_id = uid()
     if MOCK:
         ticket = {"upload_url": f"/api/uploads/{asset_id}", "method": "PUT",
@@ -236,7 +238,8 @@ def sign_upload(data: UploadInput, request: Request):
             raise HTTPException(503, "Uploads are temporarily unavailable.")
         media_url(ticket["url"])
         if data.size > ticket["max_bytes"]:
-            raise HTTPException(413, "The image is too large.")
+            limit_mb = ticket["max_bytes"] / (1024 * 1024)
+            raise HTTPException(413, f"This image is too large for this upload. Please choose one up to {limit_mb:g} MB.")
     with Session.begin() as db:
         db.add(Asset(id=asset_id, owner=request.state.owner, content_type=data.content_type,
                      size=data.size, url=ticket["url"], expires_at=ticket["url_expires_at"]))
