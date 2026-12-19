@@ -1,5 +1,63 @@
 import { test, expect } from "@playwright/test";
 import { resolve } from "node:path";
+
+test("balance requests follow the frontend visibility flag", async ({ page }) => {
+  const enabled = process.env.NEXT_PUBLIC_SHOW_GEM_BALANCE === "true";
+  const requests = [];
+  page.on("request", request => { if (request.url().endsWith("/api/balance")) requests.push(request); });
+  const balanceResponse = enabled ? page.waitForResponse(response => response.url().endsWith("/api/balance")) : null;
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Upload your own manga" })).toBeEnabled();
+  if (enabled) {
+    const response = await balanceResponse;
+    expect(response.status()).toBe(200);
+    expect(await response.json()).toEqual({ remaining_gems: null });
+    expect(requests.length).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "Choose models" }).click();
+    await expect(page.locator(".balance-note")).toHaveText("Shared demo balance");
+  } else {
+    expect(requests).toHaveLength(0);
+    await page.getByRole("button", { name: "Choose models" }).click();
+    await expect(page.locator(".balance-note")).toHaveCount(0);
+    await expect(page.getByText(/Shared demo balance|Gems left/)).toHaveCount(0);
+  }
+});
+
+test("studio pages and API responses include baseline security headers", async ({ page }) => {
+  const pageResponse = await page.goto("/");
+  expect(pageResponse).not.toBeNull();
+  expect(pageResponse.headers()["x-content-type-options"]).toBe("nosniff");
+  expect(pageResponse.headers()["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+  expect(pageResponse.headers()["x-frame-options"]).toBe("DENY");
+  const health = await page.request.get("/api/health");
+  expect(health.status()).toBe(200);
+  expect(health.headers()["x-content-type-options"]).toBe("nosniff");
+  expect(health.headers()["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+  expect(health.headers()["x-frame-options"]).toBe("DENY");
+});
+
+test("upload pickers accept only PNG or JPG and reject WebP before signing", async ({ page }) => {
+  await openStudio(page);
+  let signed = 0;
+  await page.route("**/api/uploads/sign", route => { signed++; return route.continue(); });
+  const pageInputs = page.locator('.shell > input[type="file"]');
+  await expect(pageInputs).toHaveCount(2);
+  for (let index = 0; index < 2; index++) {
+    await expect(pageInputs.nth(index)).toHaveAttribute("accept", "image/jpeg,image/png");
+  }
+  const webp = { name: "sample.webp", mimeType: "image/webp", buffer: Buffer.from("RIFF0000WEBPVP8 ", "ascii") };
+  await pageInputs.nth(1).setInputFiles(webp);
+  await expect(page.locator(".upload-inline-error")).toContainText("PNG or JPG");
+  expect(signed).toBe(0);
+  await page.getByRole("button", { name: /Character/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Add character" });
+  const portrait = dialog.getByLabel("Upload character portrait");
+  await expect(portrait).toHaveAttribute("accept", "image/jpeg,image/png");
+  await portrait.setInputFiles(webp);
+  await expect(dialog.getByRole("alert")).toContainText("PNG or JPG");
+  expect(signed).toBe(0);
+});
+
 async function openStudio(page) {
   await page.goto("/");
   await expect(page.getByRole("button",{name:"Upload your own manga"})).toBeEnabled();
@@ -389,7 +447,8 @@ test("startup, estimates, history and responsive preview bounds", async ({page})
   await page.getByRole("button",{name:"Bring to life"}).click();
   await expect(page.getByLabel("Anime preview")).toBeVisible({timeout:25000});
   await page.getByRole("button",{name:"Choose models"}).click();
-  await expect(page.getByText("4,321 Gems left")).toHaveCount(0);
+  if(process.env.NEXT_PUBLIC_SHOW_GEM_BALANCE==="true") await expect(page.getByText("4,321 Gems left")).toBeVisible();
+  else await expect(page.getByText("4,321 Gems left")).toHaveCount(0);
   await expect(page.getByText("default configuration")).toHaveCount(0);
   await expect(page.getByLabel("Video duration")).toHaveValue("10");
   for (const ratio of ["16:9","1:1","3:4","9:16"]) {

@@ -11,10 +11,17 @@ test_db = Path(__file__).parents[2] / ("test-" + uuid4().hex + ".sqlite3")
 os.environ["DATABASE_URL"] = "sqlite:///" + test_db.as_posix()
 os.environ["MANGAKA_TEST_MODE"] = "true"
 os.environ["AUTO_VIDEO_DURATION"] = "8"
+os.environ["SHOW_GEM_BALANCE"] = "false"
+os.environ["MAX_CONCURRENT_JOBS_PER_SESSION"] = "3"
+os.environ["MAX_CONCURRENT_JOBS_GLOBAL"] = "6"
+os.environ["MAX_GENERATIONS_PER_SESSION_PER_MINUTE"] = "10"
+os.environ["MAX_UPLOAD_SIGNS_PER_SESSION_PER_MINUTE"] = "20"
+os.environ["MAX_UPLOAD_SIGNS_GLOBAL_PER_MINUTE"] = "120"
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
 from main import app
-from app.db import Session, Generation, engine
+from app.db import Session, Generation, UploadSignEvent, engine
+from sqlalchemy import delete, update, select, func
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -24,10 +31,82 @@ def cleanup_db():
     test_db.unlink(missing_ok=True)
 
 
+def reset_admission_state():
+    old = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    with Session.begin() as db:
+        db.execute(update(Generation).where(Generation.status.in_(["queued", "in_progress"])).values(status="cancelled"))
+        db.execute(update(Generation).values(created_at=old, updated_at=old))
+        db.execute(delete(UploadSignEvent))
+
+
+def use_live_fake_mage(monkeypatch):
+    import main
+
+    calls = []
+
+    class FakeMage:
+        def __init__(self, **kwargs):
+            self.requests = self
+            self.uploads = self
+            self.account = self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def generate(self, architecture, config, *, idempotency_key):
+            calls.append((architecture, idempotency_key))
+            return {"request_id": f"req-{len(calls)}", "status": "in_progress",
+                    "billing": {"gems_charged": 10}}
+
+    monkeypatch.setattr(main, "MOCK", False)
+    monkeypatch.setattr(main, "Mage", FakeMage)
+    return calls
+
+
+def use_upload_provider(monkeypatch, calls, fail=False):
+    import main
+    from mage_space import MageError
+
+    class Uploads:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            if fail:
+                raise MageError("offline")
+            now = datetime.now(timezone.utc)
+            return {"upload_url": "https://uploads.mage.space/put/test", "method": "PUT",
+                    "headers": {"Content-Type": kwargs["content_type"]},
+                    "url": "https://cdn3.mage.space/uploads/test.png", "max_bytes": 1000,
+                    "url_expires_at": (now + timedelta(days=1)).isoformat(),
+                    "upload_url_expires_at": (now + timedelta(minutes=15)).isoformat()}
+
+    class Provider:
+        def __init__(self, **kwargs):
+            self.uploads = Uploads()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(main, "MOCK", False)
+    monkeypatch.setattr(main, "Mage", Provider)
+
+
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    import main
+    for name in ("MAX_CONCURRENT_JOBS_PER_SESSION", "MAX_CONCURRENT_JOBS_GLOBAL",
+                 "MAX_GENERATIONS_PER_SESSION_PER_MINUTE", "MAX_UPLOAD_SIGNS_PER_SESSION_PER_MINUTE",
+                 "MAX_UPLOAD_SIGNS_GLOBAL_PER_MINUTE"):
+        monkeypatch.setattr(main, name, 1000)
     with TestClient(app) as client:
+        reset_admission_state()
         yield client
+        reset_admission_state()
 
 
 def new_project(client):
@@ -96,6 +175,123 @@ def test_upload_sign_rejects_oversized_image(client):
     response = client.post("/api/uploads/sign", json={"content_type": "image/png", "size": 100 * 1024 * 1024 + 1})
     assert response.status_code == 413
     assert "100 MB" in response.json()["detail"]
+    assert client.post("/api/uploads/sign", json={"content_type":"image/webp", "size":100}).status_code == 422
+    for content_type in ("image/png", "image/jpeg"):
+        assert client.post("/api/uploads/sign", json={"content_type": content_type, "size": 100}).status_code == 200
+
+
+def test_security_headers_on_api_responses(client):
+    for path in ("/api/health", "/api/projects"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+        assert response.headers["x-frame-options"] == "DENY"
+
+
+def test_admission_defaults_and_upload_timestamp_type():
+    from app import config
+    from sqlalchemy import DateTime
+    from app.db import UploadSignEvent
+    assert (config.MAX_CONCURRENT_JOBS_PER_SESSION, config.MAX_CONCURRENT_JOBS_GLOBAL) == (3, 6)
+    assert config.MAX_GENERATIONS_PER_SESSION_PER_MINUTE == 10
+    assert (config.MAX_UPLOAD_SIGNS_PER_SESSION_PER_MINUTE,
+            config.MAX_UPLOAD_SIGNS_GLOBAL_PER_MINUTE) == (20, 120)
+    column = UploadSignEvent.__table__.c.created_at
+    assert isinstance(column.type, DateTime) and column.type.timezone is True
+    assert column.nullable is False
+
+
+def test_upload_sign_rate_and_committed_reservation(client, monkeypatch):
+    import main
+    monkeypatch.setattr(main, "MAX_UPLOAD_SIGNS_PER_SESSION_PER_MINUTE", 2)
+    owner = client.post("/api/projects", json={}).cookies.get("mangaka_session")
+    assert owner
+    for _ in range(2):
+        assert client.post("/api/uploads/sign", json={"content_type":"image/png", "size":100}).status_code == 200
+    assert client.post("/api/uploads/sign", json={"content_type":"image/png", "size":100}).status_code == 429
+    with Session() as db:
+        assert db.scalar(select(func.count()).select_from(UploadSignEvent)) >= 2
+
+
+def test_upload_sign_releases_lock_before_provider(client, monkeypatch):
+    import main
+    observed = []
+    class Uploads:
+        def create(self, **kwargs):
+            with Session() as db:
+                observed.append(db.scalar(select(func.count()).select_from(UploadSignEvent)))
+            return {"upload_url":"https://uploads.example.test/put", "method":"PUT", "headers":{},
+                    "url":"https://cdn3.mage.space/uploads/test.png", "max_bytes":1000,
+                    "url_expires_at":(datetime.now(timezone.utc)+timedelta(days=1)).isoformat()}
+    class Provider:
+        uploads = Uploads()
+        def __init__(self, **kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+    monkeypatch.setattr(main, "MOCK", False)
+    monkeypatch.setattr(main, "Mage", Provider)
+    response = client.post("/api/uploads/sign", json={"content_type":"image/png", "size":100})
+    assert response.status_code == 200, response.text
+    assert observed and observed[0] >= 1
+
+
+def test_upload_sign_default_session_limit(client, monkeypatch):
+    import main
+    monkeypatch.setattr(main, "MAX_UPLOAD_SIGNS_PER_SESSION_PER_MINUTE", 20)
+    monkeypatch.setattr(main, "MAX_UPLOAD_SIGNS_GLOBAL_PER_MINUTE", 120)
+    calls = []
+    use_upload_provider(monkeypatch, calls)
+    for index in range(20):
+        response = client.post("/api/uploads/sign", json={"content_type": "image/png", "size": 100})
+        assert response.status_code == 200, (index, response.text)
+    rejected = client.post("/api/uploads/sign", json={"content_type": "image/png", "size": 100})
+    assert rejected.status_code == 429 and "Too many upload requests" in rejected.json()["detail"]
+    assert len(calls) == 20
+    with Session() as db:
+        assert db.scalar(select(func.count()).select_from(UploadSignEvent)) == 20
+
+
+def test_upload_sign_global_limit_and_window_pruning(client, monkeypatch):
+    import main
+    monkeypatch.setattr(main, "MAX_UPLOAD_SIGNS_PER_SESSION_PER_MINUTE", 20)
+    monkeypatch.setattr(main, "MAX_UPLOAD_SIGNS_GLOBAL_PER_MINUTE", 2)
+    calls = []
+    use_upload_provider(monkeypatch, calls)
+    assert client.post("/api/uploads/sign", json={"content_type": "image/png", "size": 100}).status_code == 200
+    with TestClient(app) as second:
+        assert second.post("/api/uploads/sign", json={"content_type": "image/png", "size": 100}).status_code == 200
+        with TestClient(app) as third:
+            rejected = third.post("/api/uploads/sign", json={"content_type": "image/png", "size": 100})
+            assert rejected.status_code == 429
+    assert len(calls) == 2
+    with Session() as db:
+        assert db.scalar(select(func.count()).select_from(UploadSignEvent)) == 2
+    with Session.begin() as db:
+        db.execute(update(UploadSignEvent).values(
+            created_at=datetime.now(timezone.utc) - timedelta(seconds=61)))
+    with TestClient(app) as fourth:
+        ok = fourth.post("/api/uploads/sign", json={"content_type": "image/png", "size": 100})
+        assert ok.status_code == 200, ok.text
+    assert len(calls) == 3
+    with Session() as db:
+        assert db.scalar(select(func.count()).select_from(UploadSignEvent)) == 1
+
+
+def test_failed_upload_ticket_counts_and_reuse_rejection_skips_provider(client, monkeypatch):
+    import main
+    monkeypatch.setattr(main, "MAX_UPLOAD_SIGNS_PER_SESSION_PER_MINUTE", 1)
+    calls = []
+    use_upload_provider(monkeypatch, calls, fail=True)
+    first = client.post("/api/uploads/sign", json={"content_type": "image/png", "size": 100})
+    assert first.status_code == 503
+    with Session() as db:
+        assert db.scalar(select(func.count()).select_from(UploadSignEvent)) == 1
+    second = client.post("/api/uploads/sign", json={"content_type": "image/png", "size": 100})
+    assert second.status_code == 429
+    assert len(calls) == 1
+    with Session() as db:
+        assert db.scalar(select(func.count()).select_from(UploadSignEvent)) == 1
 
 
 def test_manga_edit_regenerate(client):
@@ -117,12 +313,6 @@ def test_live_guard_and_provider_status(client, monkeypatch):
     import main
     from app.db import Generation
     project = new_project(client)
-    monkeypatch.setattr(main, "MOCK", False)
-    monkeypatch.setattr(main, "REVIEW_GEM_BUDGET", 0)
-    response = client.post("/api/generations/manga", json={"project_id":project,"user_prompt":"No credit"})
-    assert response.status_code == 503
-    assert response.json()["detail"]["code"] == "creation_limits_unconfigured"
-    monkeypatch.setattr(main, "MOCK", True)
     job = client.post("/api/generations/manga", json={"project_id":project,"user_prompt":"Cat"}).json()
     with Session.begin() as db:
         row = db.get(Generation, job["id"])
@@ -157,51 +347,220 @@ def test_phase_three_upload_recovery_cancel_and_catalog(client):
     assert client.get("/api/health").json()["status"] == "ok"
 
 
-def test_shared_review_budget(client, monkeypatch):
+def test_paid_admission_caps_and_retry(client, monkeypatch):
     import main
-    from fastapi import HTTPException
-    assert client.get("/health").json() == client.get("/api/health").json() == {"status": "ok"}
     project = new_project(client)
-    image_payload = {"project_id":project, "user_prompt":"A cat", "idempotency_key":"review-existing-image"}
-    manga = finish(client, client.post("/api/generations/manga", json=image_payload).json())
-    anime = finish(client, client.post("/api/generations/anime", json={
-        "project_id":project, "source_manga_id":manga["id"]
-    }).json())
-    start = datetime.now(timezone.utc).isoformat()
-    monkeypatch.setattr(main, "REVIEW_BUDGET_START", start)
-    monkeypatch.setattr(main, "REVIEW_GEM_BUDGET", 50000)
-    with Session.begin() as db:
-        image_row = db.get(Generation, manga["id"])
-        video_row = db.get(Generation, anime["id"])
-        image_row.created_at = video_row.created_at = start
-        image_row.gems_charged = 49000
-        video_row.gems_charged = 999
-    monkeypatch.setattr(main, "MOCK", False)
-    with Session.begin() as db:
-        main.reserve(db)
-        db.get(Generation, anime["id"]).gems_charged = 1000
-    exhausted = client.post("/api/generations/manga", json={
-        "project_id":project, "user_prompt":"Another cat"
-    })
-    assert exhausted.status_code == 429
-    assert "shared creation budget" in exhausted.json()["detail"]
-    assert client.post("/api/generations/manga", json=image_payload).json()["id"] == manga["id"]
+    monkeypatch.setattr(main, "MAX_CONCURRENT_JOBS_PER_SESSION", 2)
+    monkeypatch.setattr(main, "MAX_CONCURRENT_JOBS_GLOBAL", 3)
+    body = {"project_id": project, "user_prompt": "A cat", "idempotency_key": "admission-retry-001"}
+    first = client.post("/api/generations/manga", json=body)
+    assert first.status_code == 202
+    assert client.post("/api/generations/manga", json=body).json()["id"] == first.json()["id"]
+    second = client.post("/api/generations/manga", json={**body, "idempotency_key": "admission-retry-002"})
+    assert second.status_code == 202
+    with monkeypatch.context() as guard:
+        guard.setattr(main, "submit", lambda *_: pytest.fail("Rejected request reached Mage submission"))
+        rejected = client.post("/api/generations/manga", json={**body, "idempotency_key": "admission-retry-003"})
+    assert rejected.status_code == 429 and "creations" in rejected.json()["detail"]
     with TestClient(app) as stranger:
         other = new_project(stranger)
-        assert stranger.post("/api/generations/manga", json={"project_id":other,"user_prompt":"Rain"}).status_code == 429
-    assert client.post("/api/generations/anime", json={"project_id":project,"source_manga_id":manga["id"]}).status_code == 429
-    assert client.get("/api/projects/" + project).status_code == 200
+        assert stranger.post("/api/generations/manga", json={"project_id": other, "user_prompt": "Rain"}).status_code == 202
+        assert stranger.post("/api/generations/manga", json={"project_id": other, "user_prompt": "Snow"}).status_code == 429
+
+
+def test_paid_rate_and_stale_jobs(client, monkeypatch):
+    import main
+    project = new_project(client)
+    monkeypatch.setattr(main, "MAX_GENERATIONS_PER_SESSION_PER_MINUTE", 2)
+    jobs = []
+    for index in range(2):
+        response = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": "Cat", "idempotency_key": f"rate-{index}-12345"})
+        assert response.status_code == 202
+        jobs.append(response.json()["id"])
     with Session.begin() as db:
-        db.get(Generation, anime["id"]).gems_refunded = 1
-        db.flush()
-        main.reserve(db)
-        row = db.get(Generation, anime["id"])
-        row.status, row.gems_charged, row.gems_refunded = "in_progress", 0, 0
-        db.flush()
-        with pytest.raises(HTTPException) as pending:
-            main.reserve(db)
-        assert pending.value.status_code == 409
-        row.status = "completed"
+        for job_id in jobs:
+            row = db.get(Generation, job_id)
+            row.status = "completed"
+    with monkeypatch.context() as guard:
+        guard.setattr(main, "submit", lambda *_: pytest.fail("Rejected request reached Mage submission"))
+        rejected = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": "Cat"})
+    assert rejected.status_code == 429 and "recently" in rejected.json()["detail"]
+    monkeypatch.setattr(main, "MAX_GENERATIONS_PER_SESSION_PER_MINUTE", 10)
+    with Session.begin() as db:
+        for job_id in jobs:
+            row = db.get(Generation, job_id)
+            row.status = "in_progress"
+            row.created_at = row.updated_at = (datetime.now(timezone.utc)-timedelta(minutes=31)).isoformat()
+    assert client.post("/api/generations/manga", json={"project_id": project, "user_prompt": "New"}).status_code == 202
+
+
+def test_default_concurrency_limits_per_session_and_global(client, monkeypatch):
+    import main
+    monkeypatch.setattr(main, "MAX_CONCURRENT_JOBS_PER_SESSION", 3)
+    monkeypatch.setattr(main, "MAX_CONCURRENT_JOBS_GLOBAL", 6)
+    monkeypatch.setattr(main, "MAX_GENERATIONS_PER_SESSION_PER_MINUTE", 10)
+    calls = use_live_fake_mage(monkeypatch)
+    project = new_project(client)
+    for index in range(3):
+        response = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": f"Page {index}"})
+        assert response.status_code == 202, response.text
+    assert len(calls) == 3
+    rejected = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": "Too many"})
+    assert rejected.status_code == 429 and "several creations" in rejected.json()["detail"]
+    assert len(calls) == 3
+    with TestClient(app) as second:
+        second_project = new_project(second)
+        for index in range(3):
+            response = second.post("/api/generations/manga", json={"project_id": second_project, "user_prompt": f"Second {index}"})
+            assert response.status_code == 202, response.text
+        assert len(calls) == 6
+        assert second.post("/api/generations/manga", json={"project_id": second_project, "user_prompt": "Over"}).status_code == 429
+        with TestClient(app) as third:
+            third_project = new_project(third)
+            blocked = third.post("/api/generations/manga", json={"project_id": third_project, "user_prompt": "Global"})
+            assert blocked.status_code == 429 and "Too many creations are running" in blocked.json()["detail"]
+    assert len(calls) == 6
+
+
+def test_paid_rate_limit_and_free_upload_exclusion(client, monkeypatch):
+    import main
+    monkeypatch.setattr(main, "MAX_CONCURRENT_JOBS_PER_SESSION", 3)
+    monkeypatch.setattr(main, "MAX_CONCURRENT_JOBS_GLOBAL", 6)
+    monkeypatch.setattr(main, "MAX_GENERATIONS_PER_SESSION_PER_MINUTE", 10)
+    project = new_project(client)
+    raw = (Path(__file__).parents[1] / "media/mock.png").read_bytes()
+
+    def upload_page():
+        ticket = client.post("/api/uploads/sign", json={"content_type": "image/png", "size": len(raw)}).json()
+        assert client.put(ticket["upload_url"], content=raw, headers=ticket["headers"]).status_code == 204
+        response = client.post("/api/generations/upload-manga", json={"project_id": project, "asset_id": ticket["asset_id"]})
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    upload_page()
+    active = []
+    for index in range(3):
+        response = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": f"Paid {index}"})
+        assert response.status_code == 202, response.text
+        active.append(response.json()["id"])
+    over = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": "Over concurrency"})
+    assert over.status_code == 429 and "several creations" in over.json()["detail"]
+    upload_page()
+    with Session.begin() as db:
+        for job_id in active:
+            db.get(Generation, job_id).status = "completed"
+    for index in range(3, 10):
+        response = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": f"Paid {index}"})
+        assert response.status_code == 202, response.text
+        with Session.begin() as db:
+            db.get(Generation, response.json()["id"]).status = "completed"
+    prevented = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": "Paid 10"})
+    assert prevented.status_code == 429 and "recently" in prevented.json()["detail"]
+    upload_page()
+
+
+def test_paid_rate_limit_rejection_skips_provider(client, monkeypatch):
+    import main
+    monkeypatch.setattr(main, "MAX_CONCURRENT_JOBS_PER_SESSION", 3)
+    monkeypatch.setattr(main, "MAX_CONCURRENT_JOBS_GLOBAL", 6)
+    monkeypatch.setattr(main, "MAX_GENERATIONS_PER_SESSION_PER_MINUTE", 10)
+    calls = use_live_fake_mage(monkeypatch)
+    project = new_project(client)
+    for index in range(10):
+        response = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": f"Rate {index}"})
+        assert response.status_code == 202, response.text
+        with Session.begin() as db:
+            db.get(Generation, response.json()["id"]).status = "completed"
+    assert len(calls) == 10
+    rejected = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": "Rate 10"})
+    assert rejected.status_code == 429 and "recently" in rejected.json()["detail"]
+    assert len(calls) == 10
+
+
+def test_unresolved_old_submission_blocks_admission(client, monkeypatch):
+    project = new_project(client)
+    created = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": "Old"}).json()
+    old = (datetime.now(timezone.utc) - timedelta(minutes=31)).isoformat()
+    with Session.begin() as db:
+        row = db.get(Generation, created["id"])
+        row.status = "queued"
+        row.mage_request_id = None
+        row.gems_charged = 0
+        row.created_at = row.updated_at = old
+    calls = use_live_fake_mage(monkeypatch)
+    blocked = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": "New"})
+    assert blocked.status_code == 409 and "being recovered" in blocked.json()["detail"]
+    assert calls == []
+
+
+def test_stale_known_active_job_does_not_count_toward_concurrency(client, monkeypatch):
+    import main
+    project = new_project(client)
+    calls = use_live_fake_mage(monkeypatch)
+    monkeypatch.setattr(main, "MAX_CONCURRENT_JOBS_PER_SESSION", 1)
+    monkeypatch.setattr(main, "MAX_CONCURRENT_JOBS_GLOBAL", 1)
+    first = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": "First"})
+    assert first.status_code == 202, first.text
+    old = (datetime.now(timezone.utc) - timedelta(minutes=31)).isoformat()
+    with Session.begin() as db:
+        row = db.get(Generation, first.json()["id"])
+        row.status = "in_progress"
+        row.mage_request_id = "req-old"
+        row.gems_charged = 10
+        row.created_at = row.updated_at = old
+    second = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": "Second"})
+    assert second.status_code == 202, second.text
+    assert len(calls) == 2
+
+
+def test_idempotent_retry_at_cap_does_not_consume_allowance(client, monkeypatch):
+    import main
+    calls = use_live_fake_mage(monkeypatch)
+    monkeypatch.setattr(main, "MAX_CONCURRENT_JOBS_PER_SESSION", 1)
+    monkeypatch.setattr(main, "MAX_CONCURRENT_JOBS_GLOBAL", 1)
+    monkeypatch.setattr(main, "MAX_GENERATIONS_PER_SESSION_PER_MINUTE", 1)
+    project = new_project(client)
+    body = {"project_id": project, "user_prompt": "Only one", "idempotency_key": "stable-retry-001"}
+    first = client.post("/api/generations/manga", json=body)
+    assert first.status_code == 202, first.text
+    assert len(calls) == 1
+    for _ in range(2):
+        retry = client.post("/api/generations/manga", json=body)
+        assert retry.status_code == 202 and retry.json()["id"] == first.json()["id"]
+    assert len(calls) == 1
+    with Session() as db:
+        assert db.scalar(select(func.count()).select_from(Generation).where(Generation.project_id == project)) == 1
+    rejected = client.post("/api/generations/manga", json={**body, "idempotency_key": "different-key-001"})
+    assert rejected.status_code == 429
+    assert len(calls) == 1
+
+
+def test_paid_admission_wiring_across_routes(client, monkeypatch):
+    import main
+    project = new_project(client)
+    manga = create_manga(client, project)
+    anime = finish(client, client.post("/api/generations/anime", json={
+        "project_id": project, "source_manga_id": manga["id"]}).json())
+    calls = use_live_fake_mage(monkeypatch)
+    monkeypatch.setattr(main, "MAX_CONCURRENT_JOBS_PER_SESSION", 1)
+    monkeypatch.setattr(main, "MAX_CONCURRENT_JOBS_GLOBAL", 6)
+    blocker = client.post("/api/generations/manga", json={"project_id": project, "user_prompt": "Blocker"})
+    assert blocker.status_code == 202, blocker.text
+    assert len(calls) == 1
+    attempts = [
+        ("/api/generations/manga", {"project_id": project, "user_prompt": "New page"}),
+        ("/api/generations/manga", {"project_id": project, "action": "refine", "parent_id": manga["id"], "user_prompt": "Rain"}),
+        ("/api/generations/manga", {"project_id": project, "action": "regenerate", "parent_id": manga["id"]}),
+        ("/api/generations/manga", {"project_id": project, "action": "edit_prompt", "parent_id": manga["id"], "user_prompt": "Rewrite"}),
+        ("/api/generations/anime", {"project_id": project, "source_manga_id": manga["id"]}),
+        ("/api/generations/anime", {"project_id": project, "action": "refine", "parent_id": anime["id"], "user_prompt": "Slower"}),
+        ("/api/generations/anime", {"project_id": project, "action": "regenerate", "parent_id": anime["id"]}),
+        (f"/api/generations/{anime['id']}/reanimate", {"prompt": "Another cut"}),
+    ]
+    for path, body in attempts:
+        response = client.post(path, json=body)
+        assert response.status_code == 429, (path, response.text)
+    assert len(calls) == 1
 
 def test_story_cast_lineage_and_compatibility(client):
     project = new_project(client)
@@ -756,7 +1115,20 @@ def test_language_palette_and_audio_follow_source(client):
     assert "English" not in anime["model_prompt"]
 
 
-def test_shared_balance_is_capped_and_handles_provider_outage(client, monkeypatch):
+def test_balance_disabled_does_not_touch_session_or_provider(client, monkeypatch):
+    import main
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Balance-disabled endpoint must not touch the database or Mage")
+
+    monkeypatch.setattr(main, "SHOW_GEM_BALANCE", False)
+    monkeypatch.setattr(main, "Session", forbidden)
+    monkeypatch.setattr(main, "Mage", forbidden)
+    response = client.get("/api/balance")
+    assert response.status_code == 404
+
+
+def test_balance_is_gated_and_handles_provider_outage(client, monkeypatch):
     import main
     from mage_space import MageError
     class Account:
@@ -766,11 +1138,15 @@ def test_shared_balance_is_capped_and_handles_provider_outage(client, monkeypatc
         account = Account()
         def __enter__(self): return self
         def __exit__(self, *args): pass
+    assert client.get("/api/balance").status_code == 404
+    monkeypatch.setattr(main, "SHOW_GEM_BALANCE", True)
+    monkeypatch.setattr(main, "MOCK", True)
+    assert client.get("/api/balance").json() == {"remaining_gems": None}
     monkeypatch.setattr(main, "MOCK", False)
     monkeypatch.setattr(main, "Mage", lambda **kwargs: Provider())
-    monkeypatch.setattr(main, "review_spend", lambda db: 10)
-    monkeypatch.setattr(main, "REVIEW_GEM_BUDGET", 100)
-    assert client.get("/api/balance").json() == {"remaining_gems": 90}
+    assert client.get("/api/balance").json() == {"remaining_gems": 120}
+    monkeypatch.setattr(Account, "get", lambda self: {"gems": {"balance": -5}})
+    assert client.get("/api/balance").json() == {"remaining_gems": 0}
     def offline(self):
         raise MageError("offline")
     monkeypatch.setattr(Account, "get", offline)
@@ -820,3 +1196,25 @@ def test_reanimate_from_manga_without_video_input(client):
                                     "idempotency_key": "reanimate-manga-page-003"}).status_code == 422
     with TestClient(app) as stranger:
         assert stranger.post(path, json=body).status_code in {404, 422}
+
+
+def test_reanimate_and_free_upload_follow_admission_rules(client, monkeypatch):
+    import main
+    project = new_project(client)
+    page = create_manga(client, project)
+    video = finish(client, client.post("/api/generations/anime", json={
+        "project_id": project, "source_manga_id": page["id"]}).json())
+    monkeypatch.setattr(main, "MAX_CONCURRENT_JOBS_PER_SESSION", 1)
+    first = client.post(f'/api/generations/{video["id"]}/reanimate', json={"prompt":"Rain"})
+    assert first.status_code == 202
+    with monkeypatch.context() as guard:
+        guard.setattr(main, "submit", lambda *_: pytest.fail("Rejected re-animation reached Mage submission"))
+        assert client.post(f'/api/generations/{video["id"]}/reanimate', json={"prompt":"Snow"}).status_code == 429
+    with Session.begin() as db:
+        db.get(Generation, first.json()["id"]).status = "completed"
+    monkeypatch.setattr(main, "MAX_GENERATIONS_PER_SESSION_PER_MINUTE", 3)
+    raw = (Path(__file__).parents[1]/"media/mock.png").read_bytes()
+    ticket = client.post("/api/uploads/sign", json={"content_type":"image/png", "size":len(raw)}).json()
+    assert client.put(ticket["upload_url"], content=raw, headers=ticket["headers"]).status_code == 204
+    assert client.post("/api/generations/upload-manga", json={"project_id":project, "asset_id":ticket["asset_id"]}).status_code == 201
+    assert client.post("/api/generations/manga", json={"project_id":project, "user_prompt":"Another"}).status_code == 429

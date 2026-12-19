@@ -1,7 +1,7 @@
 ﻿from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import JSON, ForeignKey, LargeBinary, String, Text, Float, Integer, create_engine, event
+from sqlalchemy import JSON, DateTime, ForeignKey, LargeBinary, String, Text, Float, Integer, Index, create_engine, event
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import NullPool
@@ -92,6 +92,15 @@ class AdmissionLock(Base):
     __tablename__ = "admission_lock"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     counter: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class UploadSignEvent(Base):
+    __tablename__ = "upload_sign_events"
+    __table_args__ = (Index("ix_upload_sign_events_session_created", "session_id", "created_at"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    session_id: Mapped[str] = mapped_column(String(36))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
+                                                  default=lambda: datetime.now(timezone.utc), index=True)
 
 
 def make_engine(url):

@@ -34,10 +34,7 @@ export function uploadValidationError(file: File): string | null {
 export const active = (j:Job) => j.status==="queued" || j.status==="in_progress";
 export class ApiError extends Error { constructor(message:string, public status:number, public code?:string){super(message);} }
 export function submissionRejected(error:unknown):boolean {
-  return error instanceof ApiError && (
-    error.code === "creation_limits_unconfigured" ||
-    (error.status >= 400 && error.status < 500 && error.status !== 408)
-  );
+  return error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
 }
 export function pendingSubmissionRejected(error:unknown,pending:Pending):boolean {
   // Older servers may reject a valid uploaded image on CDN read-back.

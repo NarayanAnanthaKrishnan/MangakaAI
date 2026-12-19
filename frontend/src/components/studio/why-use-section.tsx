@@ -25,7 +25,7 @@ export const whyUseFeatures: FeatureRowItem[] = [
     id: "plain-english",
     eyebrow: "ZERO PROMPT JARGON",
     title: "Just Write the Scene—We Handle the Craft",
-    body: "No need to memorize model names, ratios, or arcane keywords. Describe a rooftop clash or a quiet rainy morning in plain English, pick a vibe if you want, and let Auto Mode pace the panels, ink work, and speech bubbles.",
+    body: "No need to memorize model names, ratios, or technical terms. Describe a rooftop clash or a quiet rainy morning in plain English, choose a style if you want, and let Auto Mode pace the panels, ink work, and speech bubbles.",
     ctaLabel: "Pitch a Scene",
     badge: "Auto Mode",
     imageUrl: shonenBattle.src,

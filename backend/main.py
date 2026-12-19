@@ -17,10 +17,12 @@ from itsdangerous import URLSafeSerializer, BadSignature
 from mage_space import Mage, MageAPIError, MageError
 from PIL import Image
 from pydantic import BaseModel, Field
-from sqlalchemy import select, func, update
+from sqlalchemy import select, func, update, delete, or_
 
-from app.config import MOCK, AUTO, REVIEW_GEM_BUDGET, REVIEW_BUDGET_START, SECRET
-from app.db import Session, Project, Asset, Character, Generation, AdmissionLock, initialize_local, now, uid
+from app.config import (MOCK, AUTO, SECRET, SHOW_GEM_BALANCE, MAX_CONCURRENT_JOBS_PER_SESSION,
+                        MAX_CONCURRENT_JOBS_GLOBAL, MAX_GENERATIONS_PER_SESSION_PER_MINUTE,
+                        MAX_UPLOAD_SIGNS_PER_SESSION_PER_MINUTE, MAX_UPLOAD_SIGNS_GLOBAL_PER_MINUTE)
+from app.db import Session, Project, Asset, Character, Generation, AdmissionLock, UploadSignEvent, initialize_local, now, uid
 from app.catalog import APPROVED_MODELS, catalog
 from app.model_router import route, resolve_model
 from app.prompts import manga_prompt, anime_prompt, with_audio_cue, without_audio_cue, story_language, LANGUAGE_PIN
@@ -39,8 +41,6 @@ logger = logging.getLogger("uvicorn.error")
 @asynccontextmanager
 async def lifespan(_app):
     initialize_local()
-    if not MOCK and REVIEW_GEM_BUDGET <= 0:
-        logger.warning("Paid creation is disabled. Configure a positive REVIEW_GEM_BUDGET.")
     yield
 
 
@@ -63,6 +63,9 @@ async def session_middleware(request: Request, call_next):
                             secure=bool(os.getenv("VERCEL")), samesite="strict", max_age=60 * 60 * 24 * 365)
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["X-Frame-Options"] = "DENY"
     return response
 
 
@@ -220,10 +223,24 @@ class UploadInput(BaseModel):
     size: int = Field(gt=0)
 
 
+def reserve_upload_sign(owner):
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=60)
+    with Session.begin() as db:
+        db.execute(update(AdmissionLock).where(AdmissionLock.id == 1).values(counter=AdmissionLock.counter + 1))
+        db.execute(delete(UploadSignEvent).where(UploadSignEvent.created_at < cutoff))
+        recent = select(func.count()).select_from(UploadSignEvent).where(UploadSignEvent.created_at >= cutoff)
+        if db.scalar(recent) >= MAX_UPLOAD_SIGNS_GLOBAL_PER_MINUTE or db.scalar(
+            recent.where(UploadSignEvent.session_id == owner)
+        ) >= MAX_UPLOAD_SIGNS_PER_SESSION_PER_MINUTE:
+            raise HTTPException(429, "Too many upload requests. Please try again in a minute.")
+        db.add(UploadSignEvent(session_id=owner, created_at=datetime.now(timezone.utc)))
+
+
 @app.post("/api/uploads/sign")
 def sign_upload(data: UploadInput, request: Request):
     if data.size > MAX_UPLOAD:
         raise HTTPException(413, "This image is too large. Please choose one up to 100 MB.")
+    reserve_upload_sign(request.state.owner)
     asset_id = uid()
     if MOCK:
         ticket = {"upload_url": f"/api/uploads/{asset_id}", "method": "PUT",
@@ -680,44 +697,42 @@ def completed(job, project_id, kind):
     return job
 
 
-def review_spend(db):
-    return db.scalar(select(func.coalesce(func.sum(Generation.gems_charged - Generation.gems_refunded), 0)).where(
-        Generation.origin == "generated", Generation.created_at >= REVIEW_BUDGET_START,
-    ))
-
-
 @app.get("/api/balance")
 def demo_balance():
-    with Session() as db:
-        remaining = max(0, REVIEW_GEM_BUDGET - review_spend(db))
+    if not SHOW_GEM_BALANCE:
+        raise HTTPException(404, "Not found.")
     if MOCK:
-        return {"remaining_gems": remaining}
+        return {"remaining_gems": None}
     try:
         with Mage(timeout=3, max_retries=0) as mage:
             available = mage.account.get()["gems"]["balance"]
-        return {"remaining_gems": max(0, min(remaining, available))}
+        return {"remaining_gems": max(0, available)}
     except MageError:
         return {"remaining_gems": None}
 
 
-def reserve(db):
-    if MOCK:
-        return
-    if REVIEW_GEM_BUDGET <= 0:
-        raise HTTPException(503, detail={
-            "code": "creation_limits_unconfigured",
-            "message": "New creations are temporarily unavailable. Please try again later.",
-        })
+def reserve(db, owner=None):
     # Keep admission closed until an accepted paid submission reports its charge.
-    if db.scalar(select(func.count()).select_from(Generation).where(
+    if not MOCK and db.scalar(select(func.count()).select_from(Generation).where(
         Generation.origin == "generated", Generation.status.in_(["queued", "in_progress"]),
-        (Generation.mage_request_id.is_(None) | (
-            (Generation.created_at >= REVIEW_BUDGET_START) & (Generation.gems_charged <= 0)
-        )),
+        (Generation.mage_request_id.is_(None) | (Generation.gems_charged <= 0)),
     )):
         raise HTTPException(409, "A previous submission is being recovered. Try again shortly.")
-    if review_spend(db) >= REVIEW_GEM_BUDGET:
-        raise HTTPException(429, "The shared creation budget has been reached. You can still view and download your previous creations.")
+    active_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+    active = select(func.count()).select_from(Generation).where(
+        Generation.origin == "generated", Generation.status.in_(["queued", "in_progress"]),
+        or_(Generation.created_at >= active_cutoff, Generation.updated_at >= active_cutoff))
+    if db.scalar(active) >= MAX_CONCURRENT_JOBS_GLOBAL:
+        raise HTTPException(429, "Too many creations are running. Try again when one finishes.")
+    if owner:
+        if db.scalar(active.join(Project, Generation.project_id == Project.id).where(
+            Project.owner == owner)) >= MAX_CONCURRENT_JOBS_PER_SESSION:
+            raise HTTPException(429, "You have several creations running. Try again when one finishes.")
+        recent_cutoff = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
+        recent = select(func.count()).select_from(Generation).join(Project).where(
+            Project.owner == owner, Generation.origin == "generated", Generation.created_at >= recent_cutoff)
+        if db.scalar(recent) >= MAX_GENERATIONS_PER_SESSION_PER_MINUTE:
+            raise HTTPException(429, "Too many creations started recently. Please try again in a minute.")
 
 
 def character_members(db, data, parent, owner, supports_portraits=True):
@@ -964,7 +979,7 @@ def create_generation(data, request, kind):
                 raise HTTPException(409, "This submission key was already used.")
             job_id = existing.id
         else:
-            reserve(db)
+            reserve(db, owner)
             instruction, architecture, model_id, config, ref, source, mode, cast = prepare(db, data, kind, owner)
             if kind == "manga":
                 assign_draft_title(db, owned_project(db, owner, data.project_id), instruction)

@@ -222,7 +222,7 @@ export function GenreShowcaseSection({ items = genreShowcaseItems, initialGenreI
       onBlurCapture={event=>{if(!event.currentTarget.contains(event.relatedTarget))setFocused(false);}}>
       <header className="px-4 text-center">
         <h2 id={headingId} className="text-3xl font-semibold! tracking-tight sm:text-4xl lg:text-5xl">Every Genre in Between</h2>
-        <p className="mx-auto! mt-4! max-w-xl text-base leading-relaxed text-[var(--muted)]">From photo-to-manga to shonen battles, slice-of-life, and mecha—pick a vibe to try.</p>
+        <p className="mx-auto! mt-4! max-w-xl text-base leading-relaxed text-[var(--muted)]">From photo-to-manga to shonen battles, slice-of-life, and mecha—choose a style to try.</p>
       </header>
       <div ref={tabs} role="tablist" aria-label="Manga genres" className="genre-tabs mx-auto mt-8 flex w-max max-w-full gap-2 overflow-x-auto p-2 sm:gap-3" onPointerEnter={event=>{if(event.pointerType==="mouse")setHovered(true);}} onPointerLeave={event=>{if(event.pointerType==="mouse")setHovered(false);}}>
         {items.map((item, index) => (
