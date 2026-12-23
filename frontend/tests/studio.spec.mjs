@@ -36,15 +36,14 @@ test("studio pages and API responses include baseline security headers", async (
   expect(health.headers()["x-frame-options"]).toBe("DENY");
 });
 
-test("upload pickers accept only PNG or JPG and reject WebP before signing", async ({ page }) => {
+test("manga picker accepts PDF while reference and Cast stay PNG or JPG", async ({ page }) => {
   await openStudio(page);
   let signed = 0;
   await page.route("**/api/uploads/sign", route => { signed++; return route.continue(); });
   const pageInputs = page.locator('.shell > input[type="file"]');
   await expect(pageInputs).toHaveCount(2);
-  for (let index = 0; index < 2; index++) {
-    await expect(pageInputs.nth(index)).toHaveAttribute("accept", "image/jpeg,image/png");
-  }
+  await expect(pageInputs.nth(0)).toHaveAttribute("accept", "image/jpeg,image/png");
+  await expect(pageInputs.nth(1)).toHaveAttribute("accept", "image/jpeg,image/png,application/pdf,.pdf");
   const webp = { name: "sample.webp", mimeType: "image/webp", buffer: Buffer.from("RIFF0000WEBPVP8 ", "ascii") };
   await pageInputs.nth(1).setInputFiles(webp);
   await expect(page.locator(".upload-inline-error")).toContainText("PNG or JPG");
@@ -225,7 +224,7 @@ test("welcome upload shows its size limit on hover and focus", async ({page}) =>
   await page.mouse.move(0, 0);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   await upload.focus();
-  await expect(page.getByRole("tooltip")).toContainText("PNG or JPG");
+  await expect(page.getByRole("tooltip")).toContainText("PDF up to 50 MB / 10 pages");
   await page.evaluate(() => {
     const chunk = new Blob([new Uint8Array(1024 * 1024)]);
     const file = new File(Array(101).fill(chunk), "large.png", { type: "image/png" });

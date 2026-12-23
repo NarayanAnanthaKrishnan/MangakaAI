@@ -101,6 +101,8 @@ def public_job(job):
     data["characters_used"] = [{**{k: member[k] for k in ("id", "name", "description")},
                                 "portrait_used": member.get("portrait_used", bool(member.get("asset_id")))}
                                for member in (job.character_snapshot_json or {}).get("members", [])]
+    data["pdf_import_id"] = (job.request_payload or {}).get("pdf_import_id")
+    data["pdf_page_number"] = (job.request_payload or {}).get("pdf_page_number")
     data["expired"] = expired(job.expires_at)
     data["submission_pending"] = job.status == "queued" and not job.mage_request_id
     return data
@@ -644,6 +646,8 @@ def delete_character(character_id: str, request: Request):
 
 
 class UploadedManga(BaseModel):
+    pdf_import_id: str | None = Field(default=None, min_length=8, max_length=64)
+    pdf_page_number: int | None = Field(default=None, ge=1)
     project_id: str
     asset_id: str
     idempotency_key: str = Field(default_factory=uid, min_length=8, max_length=64)
@@ -657,14 +661,21 @@ def upload_manga(data: UploadedManga, request: Request):
         db.execute(update(AdmissionLock).where(AdmissionLock.id == 1).values(counter=AdmissionLock.counter+1))
         existing = db.scalar(select(Generation).where(Generation.idempotency_key == key))
         if existing:
-            if existing.origin != "uploaded" or existing.project_id != data.project_id or existing.reference_asset_id != data.asset_id:
+            if existing.origin != "uploaded" or existing.project_id != data.project_id or existing.reference_asset_id != data.asset_id or (existing.request_payload or {}).get("pdf_import_id") != data.pdf_import_id or (existing.request_payload or {}).get("pdf_page_number") != data.pdf_page_number:
                 raise HTTPException(409, "This submission key was already used.")
             return public_job(existing)
+        if bool(data.pdf_import_id) != bool(data.pdf_page_number):
+            raise HTTPException(422, "PDF import ID and page number are required together.")
+        if data.pdf_import_id and db.scalar(select(func.count()).select_from(Generation).where(
+            Generation.project_id == data.project_id, Generation.origin == "uploaded",
+            Generation.request_payload["pdf_import_id"].as_string().is_not(None))) >= 10:
+            raise HTTPException(409, "This story already has 10 PDF-imported pages.")
         asset = owned_asset(db, request.state.owner, data.asset_id)
         url = check_asset(asset)
         assign_draft_title(db, project, "Uploaded manga")
         job = Generation(project_id=data.project_id, type="manga", origin="uploaded",
                          action="create", selection_mode="auto", reference_asset_id=asset.id,
+                         request_payload={"pdf_import_id":data.pdf_import_id,"pdf_page_number":data.pdf_page_number},
                          status="completed", output_url=url, expires_at=asset.expires_at, idempotency_key=key)
         db.add(job)
         db.flush()

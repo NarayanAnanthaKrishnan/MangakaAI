@@ -1257,3 +1257,22 @@ def test_new_catalog_variant_options_and_draft_validation(monkeypatch):
         {"resolution": "4k"}, "scene", image="https://example.com/page.png")
     assert config["resolution"] == "4k"
     assert "draft" not in config
+
+
+def test_pdf_import_provenance_capacity_and_ownership(client):
+    project = new_project(client)
+    content = (Path(__file__).parents[1]/"media/mock.png").read_bytes()
+    ticket = client.post("/api/uploads/sign",json={"content_type":"image/png","size":len(content)}).json()
+    assert client.put(ticket["upload_url"],content=content,headers=ticket["headers"]).status_code == 204
+    payload = {"project_id":project,"asset_id":ticket["asset_id"],"pdf_import_id":"pdf-import-test","pdf_page_number":1,"idempotency_key":"pdf-page-0001"}
+    for i in range(10):
+        response = client.post("/api/generations/upload-manga",json={**payload,"pdf_page_number":i+1,"idempotency_key":f"pdf-page-{i+1:04}"})
+        assert response.status_code == 201, response.text
+        assert response.json()["pdf_page_number"] == i+1
+        assert response.json()["gems_charged"] == 0
+    assert client.post("/api/generations/upload-manga",json=payload).status_code == 201
+    assert client.post("/api/generations/upload-manga",json={**payload,"pdf_page_number":11,"idempotency_key":"pdf-page-0011"}).status_code == 409
+    assert client.post("/api/generations/upload-manga",json={"project_id":project,"asset_id":ticket["asset_id"]}).status_code == 201
+    assert client.post("/api/uploads/sign",json={"content_type":"application/pdf","size":100}).status_code == 422
+    with TestClient(app) as stranger:
+        assert stranger.post("/api/generations/upload-manga",json=payload).status_code == 404

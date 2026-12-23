@@ -1,6 +1,6 @@
 import type { Job } from "./studio";
 
-export type PageSlot = {id:string;versions:Job[];selectedId:string};
+export type PageSlot = {id:string;versions:Job[];selectedId:string;pdfImport?:boolean};
 export function normalizedImageUrl(value:string):string {
   try { const url=new URL(value,"https://local.invalid");url.hash="";return url.href; } catch {return value.trim();}
 }
@@ -13,11 +13,12 @@ export function resolveMangaPages(projectId:string,rows:Job[]):PageSlot[] {
   }return current.id;};
   const groups=new Map<string,Job[]>();
   for(const row of index.values()){const key=root(row);const list=groups.get(key)||[];list.push(row);groups.set(key,list);}
-  return [...groups].map(([id,versions])=>({id,versions:versions.filter(r=>r.status==="completed"&&r.output_url?.trim()),time:(index.get(id)||versions[0]).created_at}))
+  return [...groups].map(([id,versions])=>({id,versions:versions.filter(r=>r.status==="completed"&&r.output_url?.trim()),pdfImport:!!index.get(id)?.pdf_import_id,time:(index.get(id)||versions[0]).created_at}))
     .filter(s=>s.versions.length).sort((a,b)=>a.time.localeCompare(b.time)||a.id.localeCompare(b.id))
-    .map(({id,versions})=>({id,versions,selectedId:versions[versions.length-1].id}));
+    .map(({id,versions,pdfImport})=>({id,versions,pdfImport,selectedId:versions[versions.length-1].id}));
 }
-export function uniquePages(pages:Job[]):Job[]{const ids=new Set<string>(),urls=new Set<string>();return pages.filter(p=>{const url=normalizedImageUrl(p.output_url||"");if(ids.has(p.id)||urls.has(url))return false;ids.add(p.id);urls.add(url);return true;});}
+export type ExportPage=Job & {export_slot_id?:string};
+export function uniquePages(pages:ExportPage[]):ExportPage[]{const ids=new Set<string>(),urls=new Set<string>();return pages.filter(p=>{const url=normalizedImageUrl(p.output_url||"");if(ids.has(p.id)||!p.export_slot_id&&urls.has(url))return false;ids.add(p.id);if(!p.export_slot_id)urls.add(url);return true;});}
 export function safeCoverTitle(value:string):string{return value.normalize("NFKD").replace(/[\u0300-\u036f]/g,"").replace(/[\u2018\u2019]/g,"'").replace(/[\u201c\u201d]/g,'"').replace(/[\u2013\u2014]/g,"-").replace(/[^\x20-\x7e]/g,"").trim()||"Mangaka AI Story";}
 export function pdfFilename(value:string):string{return (safeCoverTitle(value).toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,80)||"mangaka-ai-story")+".pdf";}
 export function imageFormat(bytes:Uint8Array):"png"|"jpg"|null {return bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71&&bytes[4]===13&&bytes[5]===10&&bytes[6]===26&&bytes[7]===10?"png":bytes[0]===255&&bytes[1]===216&&bytes[2]===255?"jpg":null;}
@@ -41,7 +42,7 @@ export function titlePageLayout(title:string){
 }
 export const titlePageLines=Array.from({length:9},(_,i)=>({x1:45+i*17,y1:85,x2:45,y2:85+i*17}));
 export type ExportOptions={title:string;cover:boolean;compact:boolean;signal:AbortSignal;onProgress:(text:string)=>void;onFailure:(page:Job,index:number)=>Promise<boolean>};
-export async function buildMangaPdf(pages:Job[],options:ExportOptions):Promise<Uint8Array>{
+export async function buildMangaPdf(pages:ExportPage[],options:ExportOptions):Promise<Uint8Array>{
  const {PDFDocument,StandardFonts,rgb}=await import("pdf-lib");const pdf=await PDFDocument.create();let count=0;
  const selected=uniquePages(pages);
  for(let i=0;i<selected.length;i++){

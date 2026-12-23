@@ -27,11 +27,11 @@ export function UploadLimitTooltip({ children }: { children: ReactElement<{ "ari
     return () => { window.removeEventListener("resize", place); window.removeEventListener("scroll", place, true); };
   }, [open]);
   return <span ref={anchor} className="upload-limit-anchor" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)} onFocusCapture={() => setOpen(true)} onBlurCapture={() => setOpen(false)}>
-    <span id={id} className="sr-only">Images up to {MAX_UPLOAD_MB} MB. PNG or JPG.</span>
+    <span id={id} className="sr-only">PNG/JPG up to {MAX_UPLOAD_MB} MB. PDFs up to 50 MB; 10 imported pages per story.</span>
     <span className="upload-limit-control">{cloneElement(children, { "aria-describedby": id })}</span>
     {open && typeof document !== "undefined" && createPortal(
       <span role="tooltip" className={`upload-limit-tooltip${position.below ? " below" : ""}`} style={{ left: position.left, top: position.top, "--upload-arrow-x": `${position.arrow}px` } as CSSProperties}>
-        <strong>Images up to {MAX_UPLOAD_MB} MB</strong><small>PNG or JPG</small>
+        <strong>Images up to {MAX_UPLOAD_MB} MB</strong><small>PNG/JPG, or PDF up to 50 MB / 10 pages</small>
       </span>, document.body)}
   </span>;
 }

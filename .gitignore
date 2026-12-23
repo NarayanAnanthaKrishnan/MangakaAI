@@ -23,3 +23,7 @@ __pycache__/
 playwright-report/
 test-results/
 testing/
+
+# Generated from pinned pdfjs-dist by predev/prebuild
+frontend/public/pdf.worker.min.mjs
+frontend/public/pdfjs/

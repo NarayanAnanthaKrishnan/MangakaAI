@@ -548,3 +548,15 @@ input, select, textarea { color: var(--ink); }
 .pdf-cover-preview svg { display:block; width:100%; height:auto; }
 @keyframes pdf-cover-reveal { from { opacity:0; transform:translateY(5px) scale(.99); } to { opacity:1; transform:translateY(0) scale(1); } }
 @media(prefers-reduced-motion:reduce) { .pdf-cover-preview { animation:none; } }
+
+.pdf-import-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:16px 0; }
+.pdf-import-grid label { display:flex; flex-direction:column; gap:6px; }
+.pdf-import-grid img { width:100%; height:140px; object-fit:contain; }
+.manga-page-strip { display:flex; gap:8px; overflow-x:auto; padding:12px 0; }
+.manga-page-strip [aria-pressed=true] { border-color:var(--red); background:var(--accent-soft); }
+
+/* Keep page navigation and both previews in the workspace's right column. */
+.studio-preview-area { min-width:0; width:100%; }
+.manga-page-strip { max-width:100%; flex-wrap:nowrap; }
+.manga-page-strip > button { flex:0 0 auto; white-space:nowrap; }
+@media(max-width:700px) { .studio-preview-area { order:-1; } }

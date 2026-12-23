@@ -5,6 +5,7 @@ export type Kind = "manga" | "anime";
 export type Mode = "auto" | "custom";
 export type Action = "create" | "refine" | "edit_prompt" | "regenerate" | "reanimate";
 export type Job = {
+  pdf_import_id?:string|null;pdf_page_number?:number|null;
   id: string; project_id: string; parent_id: string | null; source_manga_id: string | null;
   reference_asset_id: string | null; type: Kind; origin: string; action: Action;
   user_prompt: string; selection_mode: Mode; model_id: string | null; architecture: string | null;
@@ -73,12 +74,12 @@ async function uploadComplete(assetId:string):Promise<Asset>{
   return post<Asset>("/uploads/"+assetId+"/complete",{});
 }
 
-export async function uploadImage(file:File,onTicket?:(ticket:Ticket)=>void):Promise<Asset>{
+export async function uploadImage(file:File,onTicket?:(ticket:Ticket)=>void,resumeTicket?:Ticket):Promise<Asset>{
   const invalid = uploadValidationError(file);
   if (invalid) throw new Error(invalid);
   let ticket:Ticket;
   try {
-    ticket=await post<Ticket>("/uploads/sign",{content_type:file.type,size:file.size});
+    ticket=resumeTicket??await post<Ticket>("/uploads/sign",{content_type:file.type,size:file.size});
   } catch(error) {
     if(error instanceof ApiError)throw error;
     throw new Error("Could not connect to the studio to start your upload. Please try again.");
