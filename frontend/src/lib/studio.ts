@@ -18,7 +18,7 @@ export type Model = {architecture:string;model_id:string;name:string;description
   supports_image_edit:boolean;supports_image_to_video:boolean;supports_video_edit:boolean;supports_reference_images:boolean;supports_additional_references:boolean;
   max_references:number;durations:string[];resolutions:string[];aspect_ratios:string[];
   estimates?:{resolution:string;seconds:number;audio:boolean|null;gems:number}[];
-  default_gems:number|null;defaults:Record<string,string>;supports_audio_toggle:boolean;audio_default:boolean|null};
+  default_gems:number|null;defaults:Record<string,string>;supports_audio_toggle:boolean;audio_default:boolean|null;supports_draft:boolean;is_new:boolean};
 export type Catalog = {models:Model[];auto:Record<Kind,{architecture:string;model_id:string;params:ModelParams}>};
 export type Ticket = Asset & {upload_url:string;method:string;headers:Record<string,string>;fallback_url?:string;fallback_max_bytes?:number;storage_fallback_url?:string|null};
 export type Pending = {path:string;payload:Record<string,unknown>};

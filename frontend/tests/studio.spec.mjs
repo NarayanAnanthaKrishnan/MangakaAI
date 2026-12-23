@@ -395,7 +395,7 @@ test("a description-only character is active for the first manga after refresh",
 });
 
 
-test("Auto formats persist and Custom offers only benchmark models", async ({page}) => {
+test("Auto formats persist and Custom offers live-compatible models", async ({page}) => {
   await page.setViewportSize({width:1280,height:900});
   await openStudio(page);
   await page.getByLabel("Page format").selectOption("9:16");
@@ -408,7 +408,7 @@ test("Auto formats persist and Custom offers only benchmark models", async ({pag
   await expect(page.getByLabel("Page format")).toHaveValue("9:16");
   await page.getByRole("button",{name:"Choose models"}).click();
   await expect(page.getByLabel("Image model").locator("option")).toHaveCount(8);
-  await expect(page.getByLabel("Video model").locator("option")).toHaveCount(7);
+  await expect(page.getByLabel("Video model").locator("option")).toHaveCount(10);
   await expect(page.getByLabel("Video model")).toHaveValue("lemon/lemon-2");
   await page.getByLabel("Video resolution").selectOption("1080p");
   await page.getByRole("button",{name:"Return to Auto"}).click();
@@ -613,4 +613,27 @@ test("sidebar footer and manga-based video changes", async ({page})=>{
   await page.getByRole("button",{name:"Previous anime version"}).click();
   await expect(page.getByLabel("Anime preview")).toBeVisible();
   await expect(page.locator(".preview-anime").getByRole("button",{name:/Download MP4/})).toBeVisible();
+});
+
+
+test("new video models expose valid draft and 4K choices after reload", async ({page}) => {
+  await openStudio(page);
+  await page.getByRole("button",{name:"Choose models"}).click();
+  const choices=await page.getByLabel("Video model").locator("option").evaluateAll(options=>options.map(option=>option.value));
+  expect(choices).toEqual(["", "lemon/lemon-2", "melon/melon-pro", "cherry/cherry-2-pro", "magi/magi-2.0", "wan_3/wan-3.0", "minimax_h3/minimax-h3", "seedance/seedance-2.6", "seedance/seedance-2.6-flash", "muse_video/muse-video-2.0"]);
+  await page.getByLabel("Video model").selectOption("cherry/cherry-2-pro");
+  await expect(page.locator(".model-section").last().locator(".new-badge")).toHaveText("New");
+  await expect(page.getByLabel("Draft mode")).toBeVisible();
+  await page.getByLabel("Draft mode").check();
+  await expect(page.getByLabel("Video resolution")).toHaveValue("480p");
+  await page.getByLabel("Video resolution").selectOption("4k");
+  await expect(page.getByLabel("Draft mode")).not.toBeChecked();
+  await page.getByLabel("Video model").selectOption("lemon/lemon-2");
+  await expect(page.getByLabel("Draft mode")).toHaveCount(0);
+  await page.getByLabel("Video resolution").selectOption("4k");
+  await page.getByRole("button",{name:"Done"}).click();
+  await page.reload();
+  await page.getByRole("button",{name:"Choose models"}).click();
+  await expect(page.getByLabel("Video model")).toHaveValue("lemon/lemon-2");
+  await expect(page.getByLabel("Video resolution")).toHaveValue("4k");
 });

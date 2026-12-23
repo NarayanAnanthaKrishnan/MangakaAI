@@ -497,6 +497,7 @@ input, select, textarea { color: var(--ink); }
 .model-choice-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 12px; margin-top: 10px; }
 .model-choice-heading strong { font-size: 15px; color: var(--ink); }
 .model-choice-heading .drawer-estimate { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 1px solid var(--accent-line); border-radius: 999px; background: var(--accent-soft); color: var(--ink); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.new-badge { margin-left: 6px; padding: 2px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--red); font-size: 10px; font-weight: 700; }
 .drawer-estimate > span { color: var(--red); font-size: 9px; }
 .gem-estimate-anchor { display: inline-flex; flex-direction: column; align-items: stretch; min-width: 0; }
 .conversation .composer-action .gem-estimate-anchor { width: 100%; }
@@ -534,3 +535,16 @@ input, select, textarea { color: var(--ink); }
 .upload-limit-tooltip.below::after { top: -5px; bottom: auto; border: 0; border-left: 1px solid var(--border, var(--line)); border-top: 1px solid var(--border, var(--line)); }
 .upload-inline-error { margin: 8px auto 0; max-width: 320px; color: var(--danger); font-size: 12px; }
 @media (prefers-reduced-motion: reduce) { .upload-limit-tooltip { animation: none; } }
+
+.pdf-page { display:flex; align-items:center; gap:10px; padding:12px 0; border-bottom:1px solid var(--accent-line); }
+.pdf-page img { width:60px; height:80px; object-fit:contain; }
+.pdf-page > div { flex:1; min-width:0; }
+.pdf-export > label:first-of-type { display:grid; gap:8px; }
+.pdf-export input:not([type=checkbox]) { width:100%; padding:10px; }
+
+@media(max-width:600px) { .workspace-title { flex-wrap:wrap; gap:10px; } .pdf-page { gap:6px; } .pdf-page img { width:42px; height:60px; } }
+
+.pdf-cover-preview { width:min(100%,300px); margin:18px auto; box-shadow:4px 5px 0 #241f1a30; animation:pdf-cover-reveal .65s ease-out both; }
+.pdf-cover-preview svg { display:block; width:100%; height:auto; }
+@keyframes pdf-cover-reveal { from { opacity:0; transform:translateY(5px) scale(.99); } to { opacity:1; transform:translateY(0) scale(1); } }
+@media(prefers-reduced-motion:reduce) { .pdf-cover-preview { animation:none; } }

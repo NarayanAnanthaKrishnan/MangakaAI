@@ -32,8 +32,13 @@ def route(kind, mode, architecture, model_id, params, prompt, image=None, video=
         config[audio_field] = audio_values[0] if audio_values else model["audio_default"]
     elif audio_values and (mode == "custom" or any(audio_values)):
         raise HTTPException(422, "The selected model does not expose an audio setting.")
+    if "draft" in params:
+        if type(params["draft"]) is not bool or not model["supports_draft"] or (params["draft"] and params.get("resolution", model["defaults"].get("resolution")) != "480p"):
+            raise HTTPException(422, "Draft mode requires this model at 480p.")
+        if params["draft"]:
+            config["draft"] = True
     for key, value in params.items():
-        if key in {"generate_audio", "audio"}:
+        if key in {"generate_audio", "audio", "draft"}:
             continue
         if key not in {"aspect_ratio", "resolution", "duration"} or value not in model["options"].get(key, []):
             raise HTTPException(422, f"Unsupported option: {key}")

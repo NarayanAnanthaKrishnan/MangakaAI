@@ -1072,8 +1072,12 @@ def test_polished_catalog_and_prompts(client):
         item["input_schema"]["properties"]["duration"]["enum"] = durations
         assert normalize({"architectures": [item]})[0]["defaults"]["duration"] == expected
     models = client.get("/api/models").json()["models"]
-    assert len({m["description"] for m in models}) == 13
-    assert all(m["estimates"] for m in models)
+    assert len({m["description"] for m in models}) == len(models)
+    assert {(m["architecture"], m["model_id"]) for m in models if m["is_new"]} == {
+        ("cherry", "cherry-2-pro"), ("lemon", "lemon-2"),
+        ("seedance", "seedance-2.6"), ("seedance", "seedance-2.6-flash"),
+        ("muse_video", "muse-video-2.0")}
+    assert all(m["estimates"] for m in models if m["model_id"] not in {"seedance-2.6", "seedance-2.6-flash", "muse-video-2.0"})
 
 def test_story_thumbnail_follows_available_owned_manga(client):
     project = new_project(client)
@@ -1218,3 +1222,38 @@ def test_reanimate_and_free_upload_follow_admission_rules(client, monkeypatch):
     assert client.put(ticket["upload_url"], content=raw, headers=ticket["headers"]).status_code == 204
     assert client.post("/api/generations/upload-manga", json={"project_id":project, "asset_id":ticket["asset_id"]}).status_code == 201
     assert client.post("/api/generations/manga", json={"project_id":project, "user_prompt":"Another"}).status_code == 429
+
+
+def test_new_catalog_variant_options_and_draft_validation(monkeypatch):
+    from app.catalog import fixture, normalize
+    from app import model_router
+    from fastapi import HTTPException
+
+    cherry = fixture("cherry", "Cherry", "video", ["cherry-2-pro", "cherry-2"], video=True)
+    cherry["options"]["resolution"] = ["480p", "720p", "1080p", "4k"]
+    cherry["input_schema"]["properties"]["resolution"]["enum"] = cherry["options"]["resolution"]
+    cherry["input_schema"]["properties"]["draft"] = {"type": "boolean"}
+    cherry["options_by_model"] = {"cherry-2": {"resolution": ["480p", "720p"]}}
+    lemon = fixture("lemon", "Lemon", "video", ["lemon-2"], video=True)
+    lemon["options"]["resolution"] = ["720p", "1080p", "4k"]
+    lemon["input_schema"]["properties"]["resolution"]["enum"] = lemon["options"]["resolution"]
+    models = normalize({"architectures": [cherry, lemon]})
+    monkeypatch.setattr(model_router.catalog, "get", lambda: models)
+    assert models[0]["supports_draft"] is True
+    assert models[1]["supports_draft"] is False
+    assert "4k" in models[2]["options"]["resolution"]
+    _, _, config = model_router.route("anime", "custom", "cherry", "cherry-2-pro",
+        {"resolution": "480p", "draft": True}, "scene", image="https://example.com/page.png")
+    assert config["draft"] is True
+    assert config["resolution"] == "480p"
+    with pytest.raises(HTTPException) as invalid:
+        model_router.route("anime", "custom", "cherry", "cherry-2-pro",
+            {"resolution": "4k", "draft": True}, "scene", image="https://example.com/page.png")
+    assert invalid.value.status_code == 422
+    with pytest.raises(HTTPException):
+        model_router.route("anime", "custom", "lemon", "lemon-2",
+            {"resolution": "4k", "draft": True}, "scene", image="https://example.com/page.png")
+    _, _, config = model_router.route("anime", "custom", "lemon", "lemon-2",
+        {"resolution": "4k"}, "scene", image="https://example.com/page.png")
+    assert config["resolution"] == "4k"
+    assert "draft" not in config

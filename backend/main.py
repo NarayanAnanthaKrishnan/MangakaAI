@@ -23,7 +23,7 @@ from app.config import (MOCK, AUTO, SECRET, SHOW_GEM_BALANCE, MAX_CONCURRENT_JOB
                         MAX_CONCURRENT_JOBS_GLOBAL, MAX_GENERATIONS_PER_SESSION_PER_MINUTE,
                         MAX_UPLOAD_SIGNS_PER_SESSION_PER_MINUTE, MAX_UPLOAD_SIGNS_GLOBAL_PER_MINUTE)
 from app.db import Session, Project, Asset, Character, Generation, AdmissionLock, UploadSignEvent, initialize_local, now, uid
-from app.catalog import APPROVED_MODELS, catalog
+from app.catalog import catalog
 from app.model_router import route, resolve_model
 from app.prompts import manga_prompt, anime_prompt, with_audio_cue, without_audio_cue, story_language, LANGUAGE_PIN
 
@@ -177,7 +177,7 @@ def health():
 def models():
     return {"models": [
         {**{k:m[k] for k in ("architecture","model_id","name","description","type","estimates","supports_image_edit",
-                               "supports_image_to_video","supports_video_edit","supports_reference_images","supports_additional_references","max_references","default_gems","supports_audio_toggle","audio_default")},
+                               "supports_image_to_video","supports_video_edit","supports_reference_images","supports_additional_references","max_references","default_gems","supports_audio_toggle","audio_default","supports_draft","is_new")},
          "durations":m["options"].get("duration", []), "resolutions":m["options"].get("resolution", []),
          "aspect_ratios":m["options"].get("aspect_ratio", []),
          "defaults":{k:v for k,v in m["defaults"].items() if k in {"duration","resolution","aspect_ratio"}}}
@@ -830,7 +830,7 @@ def prepare(db, data, kind, owner):
     if parent and data.action == "regenerate":
         if parent.origin == "uploaded":
             raise HTTPException(422, "Refine the uploaded page or create a new manga.")
-        if (parent.architecture, parent.model_id) not in APPROVED_MODELS:
+        if not any(m["architecture"] == parent.architecture and m["model_id"] == parent.model_id for m in catalog.get()):
             raise HTTPException(422, "This model is no longer offered. Choose a model for a new version.")
         import copy
         config = copy.deepcopy(parent.submitted_config)
@@ -986,7 +986,7 @@ def create_generation(data, request, kind):
             job = Generation(project_id=data.project_id, parent_id=data.parent_id, source_manga_id=source.id if source else None,
                              reference_asset_id=ref, type=kind, action=data.action, selection_mode=mode, user_prompt=instruction,
                              model_prompt=config["prompt"], architecture=architecture, model_id=model_id,
-                             model_params_json={k:v for k,v in config.items() if k in {"aspect_ratio","duration","resolution","audio","generate_audio"}},
+                             model_params_json={k:v for k,v in config.items() if k in {"aspect_ratio","duration","resolution","audio","generate_audio","draft"}},
                              submitted_config=config, request_payload=payload, idempotency_key=key,
                              character_ids_json=[m["id"] for m in cast["members"]], character_snapshot_json=cast)
             db.add(job)
@@ -1014,6 +1014,7 @@ class ReanimateInput(BaseModel):
     duration: str | None = None
     resolution: str | None = None
     aspect_ratio: str | None = None
+    draft: bool | None = None
     idempotency_key: str = Field(default_factory=uid, min_length=8, max_length=64)
 
 
@@ -1031,7 +1032,7 @@ def reanimate(anime_id: str, data: ReanimateInput, request: Request):
         if mode == "auto" and (data.architecture or data.model_id):
             raise HTTPException(422, "Choose Custom to change the model.")
         params = {k: v for k, v in (selected.model_params_json or {}).items()
-                  if k in {"duration", "resolution", "aspect_ratio", "audio", "generate_audio"}}
+                  if k in {"duration", "resolution", "aspect_ratio", "audio", "generate_audio", "draft"}}
         if (architecture, model_id) != (selected.architecture, selected.model_id):
             params = {}
         for key in ("duration", "resolution", "aspect_ratio"):
@@ -1041,6 +1042,8 @@ def reanimate(anime_id: str, data: ReanimateInput, request: Request):
         if data.generate_audio is not None:
             params.pop("audio", None)
             params["generate_audio"] = data.generate_audio
+        if data.draft is not None:
+            params["draft"] = data.draft
         job = GenerationInput(project_id=selected.project_id, parent_id=source.id,
                               source_manga_id=source.id, reanimate_from_id=selected.id,
                               user_prompt=data.prompt if data.prompt is not None else selected.user_prompt,

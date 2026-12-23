@@ -30,13 +30,17 @@ def fixture(architecture, name, kind, variants, reference=True, video=False):
             "gems": 50 if kind == "image" else 1050}
 
 
-APPROVED_MODELS = (
+BASE_MODELS = (
     ("nano_banana_v2", "nano-banana-v3"), ("mango", "mango-v4"),
     ("gpt_image_2", "gpt-image-2.6-flare"), ("seedream", "seedream-5.5"),
     ("minimax_h3_image", "minimax-h3-image"), ("flux2", "flux2-dev"), ("anima", "anima-v1"),
     ("lemon", "lemon-2"), ("melon", "melon-pro"), ("cherry", "cherry-2-pro"),
     ("magi", "magi-2.0"), ("wan_3", "wan-3.0"), ("minimax_h3", "minimax-h3"),
 )
+NEW_MODELS = (("seedance", "seedance-2.6"), ("seedance", "seedance-2.6-flash"),
+              ("muse_video", "muse-video-2.0"))
+APPROVED_MODELS = BASE_MODELS + NEW_MODELS
+ANNOUNCED_MODELS = set(NEW_MODELS) | {("cherry", "cherry-2-pro"), ("lemon", "lemon-2")}
 
 
 STRENGTHS = {
@@ -51,6 +55,9 @@ STRENGTHS = {
     "minimax-h3": "Animate a still illustration into a short story beat.",
     "minimax-h3-image": "Quickly sketch a new visual take on your story.",
     "nano-banana-v3": "Keep recurring characters recognizable across manga panels.",
+    "seedance-2.6": "Create cinematic motion from your manga page.",
+    "seedance-2.6-flash": "Make a quicker animated take from your manga page.",
+    "muse-video-2.0": "Build a moving scene from your manga page.",
     "seedream-5.5": "Build atmospheric scenes with detailed backgrounds.",
     "wan-3.0": "Pair character motion with scene sound.",
 }
@@ -119,9 +126,34 @@ def benchmark_fixture(architecture, variant, kind):
 
 MOCK_CATALOG = {"architectures": [
     benchmark_fixture(architecture, variant, "image" if index < 7 else "video")
-    for index, (architecture, variant) in enumerate(APPROVED_MODELS)
+    for index, (architecture, variant) in enumerate(BASE_MODELS)
 ]}
 
+# Representative live capabilities for the announced variants in isolated tests.
+_cherry = next(a for a in MOCK_CATALOG["architectures"] if a["id"] == "cherry")
+_cherry["options"].update(resolution=["480p", "720p", "1080p", "4k"],
+                          duration=["4", "5", "8", "10", "15", "20", "25", "30"],
+                          aspect_ratio=["16:9", "9:16", "1:1"])
+_cherry["input_schema"]["properties"]["draft"] = {"type": "boolean"}
+_lemon = next(a for a in MOCK_CATALOG["architectures"] if a["id"] == "lemon")
+_lemon["options"].update(resolution=["480p", "720p", "1080p", "4k"],
+                         duration=[str(n) for n in range(2, 46)],
+                         aspect_ratio=["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"])
+_seedance = fixture("seedance", "Seedance", "video", ["seedance-2.6", "seedance-2.6-flash"], video=True)
+_seedance["options"].update(resolution=["480p", "720p", "1080p", "4k"],
+                            duration=["4", "5", "8", "10", "15", "20", "25", "30"],
+                            aspect_ratio=["16:9", "9:16", "1:1"])
+_seedance["options_by_model"] = {"seedance-2.6": {"resolution": ["720p", "1080p", "4k"]},
+                                 "seedance-2.6-flash": {"resolution": ["480p", "720p", "1080p"]}}
+_seedance["max_images_by_model"] = {"seedance-2.6": 29, "seedance-2.6-flash": 10}
+_muse = fixture("muse_video", "Muse Video 2.0", "video", ["muse-video-2.0"], video=True)
+_muse["options"].update(resolution=["720p"], duration=[str(n) for n in range(4, 31)],
+                        aspect_ratio=["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"])
+_muse["max_images"] = 20
+for item in (_cherry, _lemon, _seedance, _muse):
+    for field in ("resolution", "duration", "aspect_ratio"):
+        item["input_schema"]["properties"][field]["enum"] = item["options"][field]
+MOCK_CATALOG["architectures"].extend([_seedance, _muse])
 
 def audio_option(kind, props, base, options):
     """Discover a user-controllable audio output switch."""
@@ -176,6 +208,8 @@ def normalize(payload):
             durations = sorted((v for v in valid.get("duration", []) if str(v).isdigit()), key=int)
             if durations:
                 defaults["duration"] = next((v for v in durations if int(v) >= 10), durations[-1])
+            # Draft renders are a provider feature of these exact variants at 480p.
+            draft = variant == "cherry-2-pro" and "draft" in props and "480p" in valid.get("resolution", [])
             models.append({
                 "architecture": arch["id"], "model_id": variant, "name": variant.replace("-", " ").title(),
                 "type": arch["type"], "description": STRENGTHS.get(variant, "Create an illustration or animation from your story."), "estimates": BENCHMARK_PRICES.get(variant, []),
@@ -189,6 +223,7 @@ def normalize(payload):
                 "supports_image_to_video": arch["type"] == "video" and bool(reference or first),
                 "supports_video_edit": bool(video_field), "schema": schema, "provider_defaults": base,
                 "audio_field": audio_field, "supports_audio_toggle": bool(audio_field), "audio_default": audio_default,
+                "supports_draft": draft, "is_new": (arch["id"], variant) in ANNOUNCED_MODELS,
                 "has_model_id": "model_id" in props or "model_id" in options or "model_id" in base,
             })
     return models
