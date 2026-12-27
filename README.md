@@ -25,11 +25,11 @@ The welcome screen offers a four-step guide, genre prompts, feature illustration
 | Private Supabase Storage | Large upload staging, durable Cast portraits, and download copies |
 | Playwright and pytest | Browser and API regression tests against isolated mock data |
 
-The browser uses one `/api/*` origin. The backend signs an HttpOnly anonymous session cookie and checks ownership for every project, asset, character, and generation. Mage credentials and Supabase service credentials stay on the server.
+The browser uses one `/api/*` origin. The backend signs an HttpOnly anonymous session cookie and checks ownership for every project, asset, character, and generation. The owner Mage key and Supabase service credentials stay on the server. In BYOK mode, visitors opt to keep their Mage key in browser tab storage or remembered browser storage; it is sent only to same-origin API requests and is never persisted by the server.
 
 ### Generation and versions
 
-Auto currently selects Nano Banana 3 (`nano_banana_v2` / `nano-banana-v3`) at 2K, 2:3 for manga and Lemon 2 (`lemon` / `lemon-2`) at 720p, 16:9, eight seconds with native audio for anime. Manga and video format choices are independent. Custom exposes 13 benchmark-selected variants and validates each option against the live Mage catalog and the current operation. Unsupported media inputs or excessive references are rejected before submission.
+Auto currently selects Nano Banana 3 (`nano_banana_v2` / `nano-banana-v3`) at 2K, 2:3 for manga and Lemon 2 (`lemon` / `lemon-2`) at 720p, 16:9, eight seconds with native audio for anime. Manga and video format choices are independent. Custom exposes curated benchmark-selected variants and validates each option against the live Mage catalog and the current operation. Unsupported media inputs or excessive references are rejected before submission.
 
 Each paid request is saved with its exact configuration, prompt, source assets, Cast snapshot, and unique idempotency key. Generation returns immediately; the browser polls the stored job. A transport or polling failure does not start another paid request. Every anime version records its exact source manga. Regeneration replays saved inputs, while refinements branch from the selected version. Historical versions remain available.
 
@@ -41,7 +41,7 @@ Signed browser uploads keep files up to 100 MB outside normal API request bodies
 
 Mage media can expire, so the application records expiry and supports private Storage copies where configured. Downloads use owned routes and the correct media type and filename. Saving Cast and viewing existing work remain available when Mage cannot accept a new paid job.
 
-The application has no Gem budget. Mage's available balance and its own insufficient-funds response are the spending boundary; keep Mage automatic top-up disabled. Database-backed admission caps concurrent jobs at three per session and six globally, limits paid starts to ten per session per minute, and limits upload signing. Uncertain submissions retain their recovery guard. Estimates are approximate; Mage billing is authoritative. The shared balance is hidden unless both `SHOW_GEM_BALANCE=true` on the backend and `NEXT_PUBLIC_SHOW_GEM_BALANCE=true` in the frontend build.
+Legacy server-funded mode has no application Gem budget. Sponsored trials have a separate shared admission cap. Mage's available balance and its own insufficient-funds response are the spending boundary; keep Mage automatic top-up disabled. Database-backed admission caps concurrent jobs at three per session and six globally, limits paid starts to ten per session per minute, and limits upload signing. Uncertain submissions retain their recovery guard. Estimates are approximate; Mage billing is authoritative. The shared balance is hidden unless both `SHOW_GEM_BALANCE=true` on the backend and `NEXT_PUBLIC_SHOW_GEM_BALANCE=true` in the frontend build.
 
 ## Local setup
 
@@ -66,6 +66,54 @@ npm run dev
 
 Open http://localhost:3000 and check `/api/health`. The direct backend health route is `/health`. `BACKEND_ORIGIN` may be set for a separately hosted API; otherwise local Next.js rewrites `/api/*` to port 8000. Next.js build variables such as `NEXT_PUBLIC_SHOW_GEM_BALANCE` must be set in the frontend build environment.
 
+## BYOK and optional free trial
+
+Keep both `REQUIRE_USER_API_KEY=false` and `NEXT_PUBLIC_REQUIRE_USER_API_KEY=false` for existing server-funded behavior. Set both to `true` for visitor-funded generation; the server Mage key is optional in pure BYOK mode. The frontend flag belongs in the frontend build environment, not only the root backend `.env`.
+
+To offer one free manga and one initial animation before requesting the visitor's key, also set:
+
+```dotenv
+SPONSORED_TRIAL_ENABLED=true
+TRIAL_TOTAL_GEMS=150000
+TRIAL_IP_SESSIONS=3
+MAGE_API_KEY=<your dedicated server key>
+TURNSTILE_SITE_KEY=<public widget key>
+TURNSTILE_SECRET_KEY=<server-only widget secret>
+TURNSTILE_HOSTNAME=<deployment hostname without scheme>
+SHOWCASE_PUBLIC_ORIGIN=https://<deployment hostname>
+```
+
+Missing Turnstile configuration disables new production trials. Trial verification is checked on the server before sponsored uploads or generations. Five verification attempts per session/IP per minute and 120 globally per minute are allowed; failed attempts count. Three trial activations per IP bucket per rolling 24 hours are allowed by default. No accounts are required, so this is a browser-session allowance, not a guaranteed one-person entitlement.
+
+Trial manga uses Nano Banana 3 at 2K, 2:3; trial video and hybrid Auto use Melon Pro at 720p, five seconds, 16:9 with audio. Trial settings are fixed. Custom settings, additional pages, refinements, and regeneration require a visitor key. Connecting a key funds new requests with that key; existing sponsored jobs retain their original funding source.
+
+The 150,000-Gem cap has no automatic reset. Admission reserves 250 Gems per manga and 2,250 per video, reconciles exact billing, and retains unknown charges. Unexpected charges above a reservation pause new trials. This is an admission safeguard, not a guaranteed provider-billing ceiling. Keep Mage automatic top-up disabled.
+
+Keys use sessionStorage by default; Remember opts into localStorage, and Disconnect clears both. Stories remain in the existing anonymous-session database. The keyless sample uses bundled media and supports playback and PDF export without generation. SHOWCASE_PUBLIC_ORIGIN must serve those assets over HTTPS for cloned samples used in live generation.
+
+A migration is a one-time database structure update, not a data move. With the root `.env` configured for the intended database, apply all migrations before starting the updated API:
+
+```powershell
+.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini upgrade head
+.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini current
+```
+
+For local trials without paid calls, use a separate SQLite database. In the backend terminal:
+
+```powershell
+$env:MANGAKA_TEST_MODE="true"
+$env:REQUIRE_USER_API_KEY="true"
+$env:SPONSORED_TRIAL_ENABLED="true"
+$env:DATABASE_URL="sqlite:///D:/MangakaAI/manual-trial.sqlite3"
+$env:MIGRATION_DATABASE_URL=$env:DATABASE_URL
+.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini upgrade head
+.\.venv\Scripts\python.exe -m uvicorn main:app --app-dir backend --host 127.0.0.1 --port 8000
+```
+
+In the frontend terminal, set `NEXT_PUBLIC_REQUIRE_USER_API_KEY=true`, then run `npm run dev` from `frontend/`. Local mock mode bypasses external Turnstile/Mage; use `mage_sk_local_test` when prompted. Mock mode cannot run on Vercel.
+
+Run browser modes separately: default `npx playwright test studio.spec.mjs pdf-import.spec.mjs pdf-export.spec.mjs`; BYOK with `NEXT_PUBLIC_REQUIRE_USER_API_KEY=true` and `SPONSORED_TRIAL_ENABLED=false`, run `npx playwright test byok.spec.mjs`; with both enabled run `npx playwright test trial.spec.mjs`. Do not run benchmark scripts for verification.
+
 ## Tests
 
 Backend tests use mock mode and an isolated SQLite database; never point them at production PostgreSQL. The Playwright configuration starts separate mock backend and frontend servers and uses its own build directory.
@@ -80,11 +128,11 @@ npm run build
 npx playwright test
 ```
 
-Run the production build and Playwright separately so they do not share Next.js output. The current suite contains 42 backend and 23 browser tests. There is no configured ESLint command.
+Run the production build and Playwright separately so they do not share Next.js output. The verified suite contains 63 backend tests and 35 Playwright checks across legacy, BYOK, sponsored trials, and credential helpers. There is no configured ESLint command.
 
 ## Deployment and limitations
 
-The root `vercel.json` defines web and API services on one origin. If Vercel Services is unavailable, deploy `frontend/` and `backend/` separately and set the frontend's server-side `BACKEND_ORIGIN` to the API origin. Apply migration head `0005_upload_sign_events` before serving the updated API. Configure a stable `SESSION_SECRET`, Mage credentials, PostgreSQL TLS connections, and three private Supabase buckets: uploads, characters, and downloads. Remove obsolete Vercel variables `REVIEW_GEM_BUDGET` and `REVIEW_BUDGET_START`. The API function allows up to 300 seconds for media transfers.
+The root `vercel.json` defines web and API services on one origin. If Vercel Services is unavailable, deploy `frontend/` and `backend/` separately and set the frontend's server-side `BACKEND_ORIGIN` to the API origin. Apply migration head `0008_trial_verification_attempts` before serving the updated API. Configure a stable `SESSION_SECRET`, Mage credentials, PostgreSQL TLS connections, and three private Supabase buckets: uploads, characters, and downloads. Remove obsolete Vercel variables `REVIEW_GEM_BUDGET` and `REVIEW_BUDGET_START`. The API function allows up to 300 seconds for media transfers.
 
 The studio animates the full manga page without panel segmentation or stitching. Auto eight-second Lemon 2 cost and latency have not been independently measured; a five-second benchmark charged 1,113 Gems. Temporary Mage media has a finite lifetime, so durable access depends on Storage configuration and successful copying. The public example is bundled media; its source is separate from a visitor's projects.
 

@@ -5,11 +5,265 @@ from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 
 import pytest
+
+
+@pytest.fixture
+def sponsored(byok, monkeypatch):
+    import main
+    from app import config, trial
+    for module in (main, config, trial):
+        monkeypatch.setattr(module, "SPONSORED_TRIAL_ENABLED", True)
+    monkeypatch.setattr(trial, "ip_key", lambda request: "test-network")
+    monkeypatch.setitem(config.AUTO, "anime", {"architecture":"melon","model_id":"melon-pro","params":{"duration":"5","resolution":"720p","aspect_ratio":"16:9","generate_audio":True}})
+    return trial
+
+
+def test_sponsored_slot_idempotency_and_recovery(client, sponsored):
+    project = client.post("/api/projects", json={"title":"Free trial"}).json()
+    data = {"project_id":project["id"],"funding":"trial","user_prompt":"A cat in the rain","idempotency_key":str(uuid4())}
+    first = client.post("/api/generations/manga", json=data)
+    assert first.status_code == 202, first.text
+    job = first.json()
+    assert job["funding_source"] == "trial"
+    assert client.post("/api/generations/manga", json=data).json()["id"] == job["id"]
+    assert client.get("/api/generations/"+job["id"]).status_code == 200
+    assert not client.get("/api/trial").json()["available"]["manga"]
+    data["idempotency_key"] = str(uuid4())
+    assert client.post("/api/generations/manga",json=data).status_code == 401
+
+
+def test_trial_cannot_forge_custom_or_overrun_budget(client, sponsored, monkeypatch):
+    project = client.post("/api/projects", json={"title":"Trial limits"}).json()
+    data = {"project_id":project["id"],"funding":"trial","user_prompt":"A cat","idempotency_key":str(uuid4()),"selection_mode":"custom"}
+    assert client.post("/api/generations/manga",json=data).status_code == 401
+    data["selection_mode"] = "auto"
+    monkeypatch.setattr(sponsored,"TRIAL_TOTAL_GEMS",0)
+    assert client.post("/api/generations/manga",json=data).status_code == 401
+
+
+def test_trial_unknown_billing_keeps_reservation(client, sponsored):
+    from types import SimpleNamespace
+    job = SimpleNamespace(status="cancelled",gems_charged=0,gems_refunded=0,trial_reserve=2250,trial_settled=0)
+    assert sponsored.committed([job]) == 2250
+    job.trial_settled = 1
+    assert sponsored.committed([job]) == 0
+
+
+def test_completed_media_survives_billing_only_update(client, sponsored):
+    import main
+    from types import SimpleNamespace
+    job=SimpleNamespace(status="completed",funding_source="trial",trial_settled=0,updated_at="",mage_request_id="test",gems_charged=0,gems_refunded=0,type="manga",output_url="https://cdn3.mage.space/test.png",expires_at=None,error_message=None)
+    main.apply_status(job,{"status":"completed","billing":{"gems_charged":76}})
+    assert job.status=="completed" and job.output_url.endswith("test.png") and job.trial_settled
+
+
+def test_failed_challenges_are_throttled_before_network(client,sponsored,monkeypatch):
+    import httpx
+    monkeypatch.setattr(sponsored,"MOCK",False)
+    for name in ("TURNSTILE_SITE_KEY","TURNSTILE_SECRET_KEY","TURNSTILE_HOSTNAME"):
+        monkeypatch.setenv(name,"test-value")
+    calls=[]
+    def verify(*args,**kwargs):
+        from app.db import AdmissionLock
+        # A separate writer can acquire admission while the external call runs.
+        with Session.begin() as db:
+            db.execute(update(AdmissionLock).where(AdmissionLock.id==1).values(counter=AdmissionLock.counter+1))
+        calls.append(1)
+        return type("Response",(),{"raise_for_status":lambda self:None,"json":lambda self:{"success":False}})()
+    monkeypatch.setattr(httpx,"post",verify)
+    assert [client.post("/api/trial/claim",json={"trial_token":"forged"}).status_code for _ in range(6)]==[403]*5+[429]
+    assert len(calls)==5
+
+
+def test_sponsored_concurrent_claims_share_one_slot(client, sponsored, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    monkeypatch.setattr(sponsored,"TRIAL_IP_SESSIONS",100)
+    project = client.post("/api/projects",json={"title":"Concurrent trial"}).json()
+    def start(_):
+        return client.post("/api/generations/manga",json={"project_id":project["id"],"funding":"trial","user_prompt":"A cat","idempotency_key":str(uuid4())}).status_code
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = list(pool.map(start, range(2)))
+    assert sorted(statuses) == [202,401]
+
+
+def test_trial_challenge_fails_closed(client, sponsored, monkeypatch):
+    import httpx
+    monkeypatch.setattr(sponsored,"MOCK",False)
+    monkeypatch.setattr(sponsored,"TRIAL_IP_SESSIONS",100)
+    for name in ("TURNSTILE_SITE_KEY","TURNSTILE_SECRET_KEY","TURNSTILE_HOSTNAME"):
+        monkeypatch.setenv(name,"test-value")
+    monkeypatch.setattr(httpx,"post",lambda *args,**kwargs: type("Response",(),{"json":lambda self:{"success":False}})())
+    project=client.post("/api/projects",json={"title":"Challenge"}).json()
+    response=client.post("/api/generations/manga",json={"project_id":project["id"],"funding":"trial","user_prompt":"Cat","idempotency_key":str(uuid4()),"trial_token":"forged"})
+    assert response.status_code==403
+
+
+def test_sponsored_upload_requires_claim_and_preserves_source(client, sponsored, monkeypatch):
+    monkeypatch.setattr(sponsored,"TRIAL_IP_SESSIONS",100)
+    payload={"content_type":"image/png","size":100}
+    assert client.post("/api/uploads/sign",json=payload).status_code==403
+    assert client.post("/api/trial/claim",json={}).status_code==200
+    response=client.post("/api/uploads/sign",json=payload)
+    assert response.status_code==200
+    from app.db import Asset
+    with Session() as db:
+        asset=db.get(Asset,response.json()["asset_id"])
+        assert asset.funding_source=="trial"
+        assert asset.credential_id
+
+
+def test_trial_ip_quota_blocks_new_claims(client, sponsored, monkeypatch):
+    monkeypatch.setattr(sponsored,"TRIAL_IP_SESSIONS",0)
+    response=client.post("/api/trial/claim",json={})
+    assert response.status_code==429
+
+
+def test_sponsored_terminal_billing_reconciliation_preserves_status(client, sponsored):
+    import main
+    project=client.post("/api/projects",json={"title":"Reconciliation"}).json()
+    with Session.begin() as db:
+        job=Generation(project_id=project["id"],type="manga",action="create",selection_mode="auto",funding_source="trial",trial_reserve=250,status="cancelled",idempotency_key=str(uuid4()))
+        db.add(job)
+        db.flush()
+        main.apply_status(job,{"status":"in_progress","billing":{"gems_charged":76}})
+        assert job.status=="cancelled" and not job.trial_settled
+        main.apply_status(job,{"status":"completed","billing":{"gems_charged":76,"gems_refunded":0}})
+        assert job.status=="cancelled" and job.trial_settled
+        assert job.gems_charged==76
+
+
+def test_concurrent_sessions_cannot_overreserve_shared_cap(client, sponsored, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    with Session() as db:
+        already_reserved=sponsored.committed(sponsored.rows(db))
+    monkeypatch.setattr(sponsored,"TRIAL_TOTAL_GEMS",already_reserved+250)
+    monkeypatch.setattr(sponsored,"TRIAL_IP_SESSIONS",100)
+    visitors=[TestClient(app),TestClient(app)]
+    projects=[visitor.post("/api/projects",json={"title":"Last trial budget"}).json() for visitor in visitors]
+    def start(index):
+        return visitors[index].post("/api/generations/manga",json={"project_id":projects[index]["id"],"funding":"trial","user_prompt":"Cat","idempotency_key":str(uuid4())}).status_code
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses=list(pool.map(start,range(2)))
+    assert sorted(statuses)==[202,401]
+
+
+@pytest.fixture
+def byok(monkeypatch):
+    import main
+    import app.credentials as credentials
+    import app.catalog as catalog_module
+    for module in (main, credentials, catalog_module):
+        monkeypatch.setattr(module, "REQUIRE_USER_API_KEY", True)
+    monkeypatch.setenv("MAGE_API_KEY", "mage_sk_server_never_use")
+    monkeypatch.setenv("SHOWCASE_PUBLIC_ORIGIN", "https://sample.invalid")
+    return credentials
+
+
+def test_byok_missing_key_and_public_showcase(client, byok):
+    assert client.post("/api/byok/verify").status_code == 401
+    assert client.post("/api/byok/verify", headers={"X-Mage-Api-Key": "bad"}).status_code == 401
+    assert client.get("/api/balance").status_code == 401
+    assert client.post("/api/uploads/sign", json={"content_type": "image/png", "size": 100}).status_code == 401
+    response = client.get("/api/showcase")
+    assert response.status_code == 200
+    assert "session_id" not in response.text and "owner" not in response.text
+
+
+def test_byok_isolation_and_no_key_persistence(client, byok, monkeypatch, caplog):
+    import main
+    from concurrent.futures import ThreadPoolExecutor
+    seen = []
+    class Fake:
+        def __init__(self, *, api_key, **kwargs):
+            self.key = api_key
+            self.account = self
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def get(self):
+            seen.append(self.key)
+            return {"gems": {"balance": 12 if self.key.endswith("one") else 34}}
+    monkeypatch.setattr(byok, "SDKMage", Fake)
+    monkeypatch.setattr(main, "MOCK", False)
+    keys = ["mage_sk_canary_one", "mage_sk_canary_two"]
+    def verify(key):
+        return client.post("/api/byok/verify", headers={"X-Mage-Api-Key": key}).json()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(verify, keys))
+    assert [r["remaining_gems"] for r in results] == [12, 34]
+    assert set(seen) == set(keys)
+    with engine.connect() as connection:
+        dump = "\n".join(connection.connection.driver_connection.iterdump())
+    for key in keys:
+        assert key not in dump and key not in caplog.text
+
+
+def test_byok_exception_sanitized(client, byok, monkeypatch, caplog):
+    import main
+    key = "mage_sk_exception_canary"
+    class Broken:
+        def __init__(self, **kwargs): raise RuntimeError(key)
+    monkeypatch.setattr(byok, "SDKMage", Broken)
+    monkeypatch.setattr(main, "MOCK", False)
+    response = client.post("/api/byok/verify", headers={"X-Mage-Api-Key": key})
+    assert response.status_code == 503
+    assert key not in response.text and key not in caplog.text
+
+
+def test_showcase_clone_idempotent(client, byok):
+    headers = {"X-Mage-Api-Key": "mage_sk_clone_test"}
+    payload = {"idempotency_key": "sample-clone-unique"}
+    first = client.post("/api/showcase/sample-rooftop/clone", json=payload, headers=headers)
+    assert first.status_code == 200, first.text
+    second = client.post("/api/showcase/sample-rooftop/clone", json=payload, headers=headers)
+    assert second.json()["id"] == first.json()["id"]
+    story = client.get("/api/projects/"+first.json()["id"]).json()
+    assert len(story["generations"]) == 2
+    assert all(row["gems_charged"] == 0 for row in story["generations"])
+    assert "credential_id" not in str(story)
+
+
+def test_byok_recovery_requires_original_key(client, byok):
+    key = "mage_sk_recovery_canary"
+    headers = {"X-Mage-Api-Key": key}
+    project = client.post("/api/projects", json={"title": "BYOK recovery"}).json()
+    payload = {"project_id": project["id"], "user_prompt": "A cat in the rain", "idempotency_key": str(uuid4())}
+    response = client.post("/api/generations/manga", json=payload, headers=headers)
+    assert response.status_code == 202, response.text
+    job_id = response.json()["id"]
+    assert client.get("/api/generations/"+job_id).status_code == 401
+    wrong = client.get("/api/generations/"+job_id, headers={"X-Mage-Api-Key": "mage_sk_other_key"})
+    assert wrong.status_code == 409
+    assert wrong.json()["detail"]["code"] == "mage_key_mismatch"
+    assert client.get("/api/generations/"+job_id, headers=headers).status_code == 200
+    with engine.connect() as connection:
+        dump = "\n".join(connection.connection.driver_connection.iterdump())
+    assert key not in dump
+
+
+@pytest.mark.parametrize("status", [401, 402, 403])
+def test_byok_verification_failure_is_friendly(client, byok, monkeypatch, caplog, status):
+    import main
+    import httpx
+    from mage_space import MageAPIError
+    key = "mage_sk_rejection_canary"
+    class Fake:
+        def __init__(self, **kwargs): self.account = self
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def get(self):
+            raise MageAPIError(key, status=status, code="test", request_id=None, body={"key":key}, headers=httpx.Headers())
+    monkeypatch.setattr(byok, "SDKMage", Fake)
+    monkeypatch.setattr(main, "MOCK", False)
+    response = client.post("/api/byok/verify", headers={"X-Mage-Api-Key":key})
+    assert response.status_code == (401 if status == 401 else 402)
+    assert key not in response.text and key not in caplog.text
 from fastapi.testclient import TestClient
 
 test_db = Path(__file__).parents[2] / ("test-" + uuid4().hex + ".sqlite3")
 os.environ["DATABASE_URL"] = "sqlite:///" + test_db.as_posix()
 os.environ["MANGAKA_TEST_MODE"] = "true"
+os.environ["SPONSORED_TRIAL_ENABLED"] = "false"
+os.environ["REQUIRE_USER_API_KEY"] = "false"
 os.environ["AUTO_VIDEO_DURATION"] = "8"
 os.environ["SHOW_GEM_BALANCE"] = "false"
 os.environ["MAX_CONCURRENT_JOBS_PER_SESSION"] = "3"
@@ -37,6 +291,8 @@ def reset_admission_state():
         db.execute(update(Generation).where(Generation.status.in_(["queued", "in_progress"])).values(status="cancelled"))
         db.execute(update(Generation).values(created_at=old, updated_at=old))
         db.execute(delete(UploadSignEvent))
+        from app.db import TrialVerificationAttempt
+        db.execute(delete(TrialVerificationAttempt))
 
 
 def use_live_fake_mage(monkeypatch):

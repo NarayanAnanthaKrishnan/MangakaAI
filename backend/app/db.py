@@ -30,6 +30,8 @@ class Project(Base):
 
 
 class Asset(Base):
+    funding_source: Mapped[str | None] = mapped_column(String(16))
+    credential_id: Mapped[str | None] = mapped_column(String(64))
     __tablename__ = "assets"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     owner: Mapped[str] = mapped_column(String(36), index=True)
@@ -57,6 +59,10 @@ class Character(Base):
 
 
 class Generation(Base):
+    funding_source: Mapped[str | None] = mapped_column(String(16))
+    trial_settled: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    trial_reserve: Mapped[float] = mapped_column(Float, default=0, server_default="0")
+    credential_id: Mapped[str | None] = mapped_column(String(64))
     __tablename__ = "generations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
@@ -129,3 +135,18 @@ def initialize_local():
             if db.get(AdmissionLock, 1) is None:
                 db.add(AdmissionLock(id=1, counter=0))
 
+
+
+class TrialClaim(Base):
+    __tablename__ = "trial_claims"
+    owner: Mapped[str] = mapped_column(String(36), primary_key=True)
+    ip_hash: Mapped[str] = mapped_column(String(64), index=True)
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+
+
+class TrialVerificationAttempt(Base):
+    __tablename__ = "trial_verification_attempts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    owner: Mapped[str] = mapped_column(String(36), index=True)
+    ip_hash: Mapped[str] = mapped_column(String(64), index=True)
+    created_at: Mapped[str] = mapped_column(String(40), default=now, index=True)

@@ -1,0 +1,41 @@
+import {test,expect} from "@playwright/test";
+test.skip(process.env.NEXT_PUBLIC_REQUIRE_USER_API_KEY!=="true","BYOK suite");
+test("sample PDF is keyless and connection defaults to tab storage",async({page})=>{
+ await page.goto("/");
+ await page.getByRole("button",{name:"Explore sample story"}).click();
+ await expect(page.getByRole("heading",{name:"This Ends Tonight"})).toBeVisible();
+ await expect(page.getByRole("dialog")).toHaveCount(0);
+ await page.getByRole("button",{name:"Finish Manga (PDF)"}).click();
+ await page.getByRole("textbox",{name:"Manga title"}).fill("Sample story");
+ const download=page.waitForEvent("download");
+ await page.getByRole("button",{name:"Download PDF",exact:true}).click();
+ await download;
+ await page.getByRole("button",{name:"Close PDF export"}).click();
+ await page.getByRole("button",{name:"Connect key",exact:true}).click();
+ await page.getByLabel("API key",{exact:true}).fill("mage_sk_browser_test");
+ await page.getByRole("button",{name:"Verify & Connect"}).click();
+ await expect(page.getByRole("button",{name:"~5,000 Gems"})).toBeVisible();
+ expect(await page.evaluate(()=>sessionStorage.getItem("mangaka-mage-key"))).toBe("mage_sk_browser_test");
+ expect(await page.evaluate(()=>localStorage.getItem("mangaka-mage-key"))).toBeNull();
+ await page.getByRole("button",{name:"Disconnect / Forget key"}).click();
+ expect(await page.evaluate(()=>sessionStorage.getItem("mangaka-mage-key"))).toBeNull();
+});
+
+test("upload prompts for a key; remembering persists and sends the key only to API requests",async({page})=>{
+ await page.goto("/");
+ await page.getByRole("button",{name:"Upload your own manga"}).click();
+ await expect(page.getByRole("dialog",{name:"Connect Mage API Key"})).toBeVisible();
+ await page.getByLabel("API key",{exact:true}).fill("mage_sk_remember_test");
+ await page.getByLabel("Remember key in this browser").check();
+ const verified=page.waitForRequest(r=>r.url().endsWith("/api/byok/verify"));
+ await page.getByRole("button",{name:"Verify & Connect"}).click();
+ expect((await verified).headers()["x-mage-api-key"]).toBe("mage_sk_remember_test");
+ await expect(page.getByRole("button",{name:"Disconnect / Forget key"})).toBeVisible();
+ expect(await page.evaluate(()=>localStorage.getItem("mangaka-mage-key"))).toBe("mage_sk_remember_test");
+ expect(await page.evaluate(()=>sessionStorage.getItem("mangaka-mage-key"))).toBeNull();
+ const models=page.waitForRequest(r=>r.url().endsWith("/api/models"));
+ await page.reload();
+ expect((await models).headers()["x-mage-api-key"]).toBe("mage_sk_remember_test");
+ await page.getByRole("button",{name:"Disconnect / Forget key"}).click();
+ expect(await page.evaluate(()=>localStorage.getItem("mangaka-mage-key"))).toBeNull();
+});

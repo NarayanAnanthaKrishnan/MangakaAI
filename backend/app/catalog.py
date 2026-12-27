@@ -2,7 +2,9 @@ from threading import Lock
 from time import monotonic
 
 from fastapi import HTTPException
-from mage_space import Mage, MageError
+from mage_space import MageError
+from .credentials import Mage, request_key, funding_source
+from .config import REQUIRE_USER_API_KEY
 
 from .config import MOCK
 
@@ -239,6 +241,8 @@ class Catalog:
         with self.lock:
             if self.models is not None and monotonic() - self.loaded < 900:
                 return self.models
+            if REQUIRE_USER_API_KEY and not request_key.get() and funding_source.get() != "trial":
+                return self.models or []
             try:
                 if MOCK:
                     payload = MOCK_CATALOG

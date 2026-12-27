@@ -23,7 +23,14 @@ if MOCK and (os.getenv("VERCEL") or not DATABASE_URL.startswith("sqlite")):
 SECRET = os.getenv("SESSION_SECRET") or ("local-mock-session-only" if MOCK and not os.getenv("VERCEL") else "")
 if not SECRET:
     raise RuntimeError("Configure SESSION_SECRET")
-if not MOCK and not os.getenv("MAGE_API_KEY"):
+SPONSORED_TRIAL_ENABLED = flag("SPONSORED_TRIAL_ENABLED", "false")
+TRIAL_TOTAL_GEMS = int(os.getenv("TRIAL_TOTAL_GEMS", "150000"))
+TRIAL_SESSION_GEMS = 2500
+TRIAL_IP_SESSIONS = int(os.getenv("TRIAL_IP_SESSIONS", "3"))
+REQUIRE_USER_API_KEY = flag("REQUIRE_USER_API_KEY", "false")
+if SPONSORED_TRIAL_ENABLED and not REQUIRE_USER_API_KEY:
+    raise RuntimeError("Sponsored trials require BYOK mode")
+if not MOCK and (not REQUIRE_USER_API_KEY or SPONSORED_TRIAL_ENABLED) and not os.getenv("MAGE_API_KEY"):
     raise RuntimeError("Configure MAGE_API_KEY")
 if os.getenv("VERCEL") and DATABASE_URL.startswith("sqlite"):
     raise RuntimeError("Configure DATABASE_URL for Vercel")
@@ -52,3 +59,7 @@ AUTO = {
         "params": {"aspect_ratio": os.getenv("AUTO_VIDEO_ASPECT_RATIO", "16:9"), "resolution": os.getenv("AUTO_VIDEO_RESOLUTION", "720p"), "duration": os.getenv("AUTO_VIDEO_DURATION", "8"), "generate_audio": flag("AUTO_VIDEO_GENERATE_AUDIO", "true")},
     },
 }
+
+if SPONSORED_TRIAL_ENABLED:
+    AUTO["manga"] = {"architecture":"nano_banana_v2", "model_id":"nano-banana-v3", "params":{"resolution":"2K", "aspect_ratio":"2:3"}}
+    AUTO["anime"] = {"architecture":"melon", "model_id":"melon-pro", "params":{"resolution":"720p", "aspect_ratio":"16:9", "duration":"5", "generate_audio":True}}

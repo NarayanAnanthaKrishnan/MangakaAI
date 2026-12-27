@@ -1,3 +1,4 @@
+import {BYOK,keyHeaders,forgetKey,refreshTrial,trialEligible,trialToken,credentialVersion,studioApiUrl} from "./mageKey";
 export type Character = {id:string;project_id:string;name:string;description:string;asset_id:string|null;image_url:string|null;source_generation_id:string|null;storage_status:"description_only"|"durable"|"temporary"|"expired"|"unavailable";expires_at:string|null;created_at:string;updated_at:string};
 export const characterAvailable=(character:Character)=>Boolean(character.image_url||(!character.asset_id&&character.description.trim()));
 export type ModelParams = Record<string,string|boolean>;
@@ -6,6 +7,7 @@ export type Mode = "auto" | "custom";
 export type Action = "create" | "refine" | "edit_prompt" | "regenerate" | "reanimate";
 export type Job = {
   pdf_import_id?:string|null;pdf_page_number?:number|null;
+  funding_source?:string;billing_pending?:boolean;
   id: string; project_id: string; parent_id: string | null; source_manga_id: string | null;
   reference_asset_id: string | null; type: Kind; origin: string; action: Action;
   user_prompt: string; selection_mode: Mode; model_id: string | null; architecture: string | null;
@@ -35,7 +37,7 @@ export function uploadValidationError(file: File): string | null {
 export const active = (j:Job) => j.status==="queued" || j.status==="in_progress";
 export class ApiError extends Error { constructor(message:string, public status:number, public code?:string){super(message);} }
 export function submissionRejected(error:unknown):boolean {
-  return error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
+  return error instanceof ApiError && error.status !== 401 && error.code !== "mage_key_mismatch" && error.status >= 400 && error.status < 500 && error.status !== 408;
 }
 export function pendingSubmissionRejected(error:unknown,pending:Pending):boolean {
   // Older servers may reject a valid uploaded image on CDN read-back.
@@ -45,8 +47,9 @@ export function pendingSubmissionRejected(error:unknown,pending:Pending):boolean
   return submissionRejected(error);
 }
 export async function api<T>(path:string, init?:RequestInit):Promise<T> {
-  const response=await fetch("/api"+path,{...init,credentials:"same-origin",cache:"no-store",
-    headers:{...(init?.body?{"Content-Type":"application/json"}:{}),...init?.headers}});
+  const version=credentialVersion();
+  const response=await fetch(studioApiUrl("/api"+path),{...init,redirect:"error",credentials:"same-origin",cache:"no-store",
+    headers:{...(init?.body?{"Content-Type":"application/json"}:{}),...init?.headers,...keyHeaders()}});
   if(!response.ok){
     let message="Something went wrong. Please try again.";
     let code:string|undefined;
@@ -58,8 +61,10 @@ export async function api<T>(path:string, init?:RequestInit):Promise<T> {
         code=typeof data.detail.code==="string"?data.detail.code:undefined;
       }
     } catch {}
+    if(BYOK&&response.status===401&&version===credentialVersion()){forgetKey();window.dispatchEvent(new Event("mage-key-required"));}
     throw new ApiError(message,response.status,code);
   }
+  if(path.startsWith("/generations"))void refreshTrial();
   return response.json() as Promise<T>;
 }
 export const post=<T>(path:string,payload:unknown)=>api<T>(path,{method:"POST",body:JSON.stringify(payload)});
@@ -77,6 +82,7 @@ async function uploadComplete(assetId:string):Promise<Asset>{
 export async function uploadImage(file:File,onTicket?:(ticket:Ticket)=>void,resumeTicket?:Ticket):Promise<Asset>{
   const invalid = uploadValidationError(file);
   if (invalid) throw new Error(invalid);
+  if(BYOK&&trialEligible()){await post("/trial/claim",{trial_token:await trialToken()});await refreshTrial();}
   let ticket:Ticket;
   try {
     ticket=resumeTicket??await post<Ticket>("/uploads/sign",{content_type:file.type,size:file.size});
@@ -86,7 +92,7 @@ export async function uploadImage(file:File,onTicket?:(ticket:Ticket)=>void,resu
   }
   onTicket?.(ticket);
   try {
-    const response=await fetch(ticket.upload_url,{method:ticket.method,headers:ticket.headers,body:file,credentials:ticket.upload_url.startsWith("/")?"same-origin":"omit"});
+    const response=await fetch(ticket.upload_url,{redirect:"error",method:ticket.method,headers:{...ticket.headers,...(ticket.upload_url.startsWith("/api/")?keyHeaders():{})},body:file,credentials:ticket.upload_url.startsWith("/")?"same-origin":"omit"});
     if(!response.ok)throw new Error("Storage rejected the upload.");
   } catch {
     // Some signed storage endpoints reject browser cross-origin transfers.
@@ -101,7 +107,7 @@ export async function uploadImage(file:File,onTicket?:(ticket:Ticket)=>void,resu
       }
       if(!fallback||file.size>(ticket.fallback_max_bytes??0))throw new Error("Direct image upload failed. This file is too large for the backup upload. Try a smaller image.");
       try {
-        const response=await fetch(fallback,{method:"PUT",headers:{"Content-Type":file.type},body:file,credentials:"same-origin"});
+        const response=await fetch(studioApiUrl(fallback),{redirect:"error",method:"PUT",headers:{"Content-Type":file.type,...keyHeaders()},body:file,credentials:"same-origin"});
         if(!response.ok){
           const data=await response.json().catch(()=>null);
           throw new Error(typeof data?.detail==="string"?data.detail:"The backup image upload could not finish.");

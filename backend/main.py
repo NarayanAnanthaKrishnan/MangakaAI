@@ -12,9 +12,13 @@ from urllib.parse import urlparse, quote
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse, JSONResponse
 from itsdangerous import URLSafeSerializer, BadSignature
-from mage_space import Mage, MageAPIError, MageError
+from mage_space import MageAPIError, MageError
+from app.credentials import Mage, request_key, require_key, identifier, check_identifier, provider_auth_error
+from app.config import REQUIRE_USER_API_KEY, SPONSORED_TRIAL_ENABLED
+from app.credentials import funding_source
+from app import trial
 from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func, update, delete, or_
@@ -57,7 +61,25 @@ async def session_middleware(request: Request, call_next):
         except BadSignature:
             pass
     request.state.owner = owner or uid()
-    response = await call_next(request)
+    funding_token = funding_source.set(None)
+    raw_key = request.headers.get("X-Mage-Api-Key", "").strip() if REQUIRE_USER_API_KEY else ""
+    valid = not raw_key or (raw_key.startswith("mage_sk_") and 8 < len(raw_key) <= 512 and all(33 <= ord(c) <= 126 for c in raw_key))
+    token = request_key.set(raw_key if valid and raw_key else None)
+    try:
+        if request.method in {"POST","PUT","PATCH","DELETE"} and request.headers.get("sec-fetch-site")=="cross-site":
+            response = JSONResponse({"detail":"Cross-site changes are not allowed."}, status_code=403)
+        elif not valid:
+            response = JSONResponse({"detail": "Enter a valid Mage API key beginning with mage_sk_."}, status_code=401)
+        else:
+            try:
+                response = await call_next(request)
+            except Exception:
+                # Do not serialize exception objects, request headers, or traceback locals.
+                logger.warning("Studio request failed.")
+                response = JSONResponse({"detail": "The request could not finish. Please try again."}, status_code=500)
+    finally:
+        request_key.reset(token)
+        funding_source.reset(funding_token)
     if not owner:
         response.set_cookie("mangaka_session", signer.dumps(request.state.owner), httponly=True,
                             secure=bool(os.getenv("VERCEL")), samesite="strict", max_age=60 * 60 * 24 * 365)
@@ -97,13 +119,14 @@ def public_project(project):
 
 def public_job(job):
     data = {column.name: getattr(job, column.name) for column in Generation.__table__.columns
-            if column.name not in {"request_payload", "submitted_config", "idempotency_key", "character_snapshot_json"}}
+            if column.name not in {"trial_reserve", "trial_settled", "credential_id", "request_payload", "submitted_config", "idempotency_key", "character_snapshot_json"}}
     data["characters_used"] = [{**{k: member[k] for k in ("id", "name", "description")},
                                 "portrait_used": member.get("portrait_used", bool(member.get("asset_id")))}
                                for member in (job.character_snapshot_json or {}).get("members", [])]
     data["pdf_import_id"] = (job.request_payload or {}).get("pdf_import_id")
     data["pdf_page_number"] = (job.request_payload or {}).get("pdf_page_number")
     data["expired"] = expired(job.expires_at)
+    data["billing_pending"] = job.funding_source == "trial" and job.status in TERMINAL and not job.trial_settled
     data["submission_pending"] = job.status == "queued" and not job.mage_request_id
     return data
 
@@ -113,6 +136,9 @@ def expired(value):
 
 
 def media_url(url):
+    origin = os.getenv("SHOWCASE_PUBLIC_ORIGIN", "").rstrip("/")
+    if origin.startswith("https://") and url in {origin+"/examples/finished-manga.jpg", origin+"/examples/finished-anime.mp4"}:
+        return url
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname or not (
         parsed.hostname == "mage.space" or parsed.hostname.endswith(".mage.space")
@@ -177,13 +203,44 @@ def health():
 
 @app.get("/api/models")
 def models():
+    if SPONSORED_TRIAL_ENABLED and not request_key.get(): funding_source.set("trial")
+    snapshot = catalog.get()
     return {"models": [
         {**{k:m[k] for k in ("architecture","model_id","name","description","type","estimates","supports_image_edit",
                                "supports_image_to_video","supports_video_edit","supports_reference_images","supports_additional_references","max_references","default_gems","supports_audio_toggle","audio_default","supports_draft","is_new")},
          "durations":m["options"].get("duration", []), "resolutions":m["options"].get("resolution", []),
          "aspect_ratios":m["options"].get("aspect_ratio", []),
          "defaults":{k:v for k,v in m["defaults"].items() if k in {"duration","resolution","aspect_ratio"}}}
-        for m in catalog.get()], "auto": AUTO}
+        for m in snapshot], "auto": AUTO, "custom_available": bool(snapshot)}
+
+
+@app.get("/api/trial")
+def trial_status(request: Request):
+    with Session() as db:
+        return trial.state(db, request.state.owner)
+
+
+class TrialClaimInput(BaseModel):
+    trial_token: str = Field(default="", max_length=2048)
+
+
+@app.post("/api/trial/claim")
+def claim_trial(data: TrialClaimInput, request: Request):
+    trial.ensure_claim(request, data.trial_token)
+    with Session() as db:
+        return trial.state(db, request.state.owner)
+
+
+def upload_funding(request, asset_id=None):
+    with Session() as db:
+        if asset_id:
+            asset = owned_asset(db, request.state.owner, asset_id)
+            funding_source.set(asset.funding_source)
+        elif SPONSORED_TRIAL_ENABLED and not request_key.get() and any(trial.state(db,request.state.owner)["available"].values()):
+            if not db.get(trial.TrialClaim,request.state.owner):
+                raise HTTPException(403, "Verify your free trial before uploading.")
+            funding_source.set("trial")
+    require_key()
 
 
 class ProjectInput(BaseModel):
@@ -240,6 +297,7 @@ def reserve_upload_sign(owner):
 
 @app.post("/api/uploads/sign")
 def sign_upload(data: UploadInput, request: Request):
+    upload_funding(request)
     if data.size > MAX_UPLOAD:
         raise HTTPException(413, "This image is too large. Please choose one up to 100 MB.")
     reserve_upload_sign(request.state.owner)
@@ -253,14 +311,15 @@ def sign_upload(data: UploadInput, request: Request):
         try:
             with Mage(timeout=20) as mage:
                 ticket = mage.uploads.create(content_type=data.content_type)
-        except MageError:
+        except MageError as error:
+            provider_auth_error(error)
             raise HTTPException(503, "Uploads are temporarily unavailable.")
         media_url(ticket["url"])
         if data.size > ticket["max_bytes"]:
             limit_mb = ticket["max_bytes"] / (1024 * 1024)
             raise HTTPException(413, f"This image is too large for this upload. Please choose one up to {limit_mb:g} MB.")
     with Session.begin() as db:
-        db.add(Asset(id=asset_id, owner=request.state.owner, content_type=data.content_type,
+        db.add(Asset(funding_source=funding_source.get(), credential_id=identifier(), id=asset_id, owner=request.state.owner, content_type=data.content_type,
                      size=data.size, url=ticket["url"], expires_at=ticket["url_expires_at"]))
     return {**ticket, "asset_id": asset_id, "fallback_url": f"/api/uploads/{asset_id}",
             "fallback_max_bytes": fallback_upload_limit(),
@@ -282,12 +341,14 @@ def staging_path(asset):
 
 @app.post("/api/uploads/{asset_id}/storage-ticket")
 def storage_upload_ticket(asset_id: str, request: Request):
+    upload_funding(request, asset_id)
     storage = upload_storage()
     if not storage:
         raise HTTPException(503, "Backup image storage is unavailable.")
     base, bucket, headers = storage
     with Session() as db:
         asset = owned_asset(db, request.state.owner, asset_id)
+        check_identifier(asset.credential_id)
         if expired(asset.expires_at) or asset.verified_at or asset.size <= fallback_upload_limit():
             raise HTTPException(409, "This upload is no longer awaiting a file.")
         path = staging_path(asset)
@@ -333,10 +394,12 @@ def recover_staged_upload(asset_id, owner):
 
 
 def upload_via_backend(asset_id, owner, body):
+    require_key()
     with Session.begin() as db:
         asset = db.scalar(select(Asset).where(Asset.id == asset_id, Asset.owner == owner).with_for_update())
         if not asset:
             raise HTTPException(404, "Upload not found.")
+        check_identifier(asset.credential_id)
         if len(body) != asset.size:
             raise HTTPException(422, "Image size does not match.")
         validate_image(BytesIO(body), asset.content_type)
@@ -370,12 +433,14 @@ def upload_via_backend(asset_id, owner, body):
             asset.expires_at = ticket["url_expires_at"]
             asset.verified_at = None
         except MageError as error:
+            provider_auth_error(error)
             logger.warning("Server-side image upload failed (%s).", type(error).__name__)
             raise HTTPException(503, "Could not transfer your image to Mage. Please try again.")
 
 
 @app.put("/api/uploads/{asset_id}")
 async def put_upload(asset_id: str, request: Request):
+    upload_funding(request, asset_id)
     with Session() as db:
         asset = owned_asset(db, request.state.owner, asset_id)
         expected_size, content_type = asset.size, asset.content_type
@@ -412,6 +477,7 @@ def asset_metadata(asset):
 
 @app.post("/api/uploads/{asset_id}/complete")
 def complete_upload(asset_id: str, request: Request):
+    upload_funding(request, asset_id)
     owner = request.state.owner
     try:
         with Session.begin() as db:
@@ -683,6 +749,8 @@ def upload_manga(data: UploadedManga, request: Request):
 
 
 class GenerationInput(BaseModel):
+    funding: Literal["trial", "byok"] = "byok"
+    trial_token: str = Field(default="", max_length=2048)
     project_id: str
     user_prompt: str = Field(default="", max_length=6000)
     action: Literal["create", "regenerate", "edit_prompt", "refine", "reanimate"] = "create"
@@ -708,8 +776,80 @@ def completed(job, project_id, kind):
     return job
 
 
+@app.get("/api/showcase")
+def public_showcase():
+    from app.showcase import showcase
+    return showcase()
+
+
+class CloneInput(BaseModel):
+    idempotency_key: str = Field(min_length=8, max_length=100)
+
+
+@app.post("/api/showcase/{sample_id}/clone")
+def clone_showcase(sample_id: str, data: CloneInput, request: Request):
+    upload_funding(request)
+    if sample_id != "sample-rooftop":
+        raise HTTPException(404, "Sample not found.")
+    origin = os.getenv("SHOWCASE_PUBLIC_ORIGIN", "").rstrip("/")
+    if not origin.startswith("https://") and not MOCK:
+        raise HTTPException(503, "Sample cloning is temporarily unavailable.")
+    from app.showcase import showcase, SAVED_CONFIG
+    sample = showcase()["stories"][0]
+    project_id = hashlib.sha256(f"showcase:{request.state.owner}:{data.idempotency_key}".encode()).hexdigest()[:36]
+    with Session.begin() as db:
+        db.execute(update(AdmissionLock).where(AdmissionLock.id == 1).values(counter=AdmissionLock.counter+1))
+        project = db.get(Project, project_id)
+        if not project:
+            project = Project(id=project_id, owner=request.state.owner, title=sample["project"]["title"])
+            db.add(project)
+            db.flush()
+            source_id = None
+            for row in sample["generations"]:
+                config = dict(SAVED_CONFIG[row["type"]])
+                if row["type"] == "anime":
+                    config["image"] = origin+"/examples/finished-manga.jpg"
+                job = Generation(project_id=project.id, type=row["type"], origin="showcase", action="create",
+                                 user_prompt=row["user_prompt"], status="completed", selection_mode="auto",
+                                 architecture=row["architecture"], model_id=row["model_id"],
+                                 model_prompt=config["prompt"], submitted_config=config,
+                                 model_params_json={k:v for k,v in config.items() if k in {"resolution","aspect_ratio","duration","generate_audio","audio"}},
+                                 source_manga_id=source_id, output_url=origin+row["output_url"],
+                                 idempotency_key=uid(), credential_id=identifier())
+                db.add(job)
+                db.flush()
+                if row["type"] == "manga":
+                    source_id = job.id
+            for member in sample["cast"]:
+                db.add(Character(project_id=project.id, name=member["name"], description=member["description"]))
+        owned_project(db, request.state.owner, project.id)
+        return public_project(project)
+
+
+@app.post("/api/byok/verify")
+def verify_byok():
+    if not REQUIRE_USER_API_KEY:
+        raise HTTPException(404, "Not found.")
+    require_key()
+    if MOCK:
+        return {"valid": True, "remaining_gems": 5000}
+    try:
+        with Mage(timeout=3, max_retries=0) as mage:
+            balance = mage.account.get()["gems"]["balance"]
+        return {"valid": True, "remaining_gems": max(0, balance)}
+    except MageAPIError as error:
+        status = 402 if error.status in {402, 403} else 401 if error.status == 401 else 503
+        message = "API access requires a Gem pack or membership; free web-app Gems do not apply." if status == 402 else "Check your Mage API key." if status == 401 else "Mage is temporarily unavailable. Try again."
+        raise HTTPException(status, message) from None
+    except Exception:
+        raise HTTPException(503, "Mage is temporarily unavailable. Try again.") from None
+
+
 @app.get("/api/balance")
 def demo_balance():
+    if REQUIRE_USER_API_KEY:
+        require_key()
+        return verify_byok()
     if not SHOW_GEM_BALANCE:
         raise HTTPException(404, "Not found.")
     if MOCK:
@@ -718,7 +858,8 @@ def demo_balance():
         with Mage(timeout=3, max_retries=0) as mage:
             available = mage.account.get()["gems"]["balance"]
         return {"remaining_gems": max(0, available)}
-    except MageError:
+    except MageError as error:
+        provider_auth_error(error)
         return {"remaining_gems": None}
 
 
@@ -917,8 +1058,10 @@ def prepare(db, data, kind, owner):
 
 
 def apply_status(job, result):
-    status = result.get("status")
-    if status not in {"queued", "in_progress", *TERMINAL} or job.status in TERMINAL:
+    if job.status in TERMINAL and result.get("status") not in TERMINAL:
+        return
+    status = job.status if job.status in TERMINAL else result.get("status")
+    if status not in {"queued", "in_progress", *TERMINAL} or (job.status in TERMINAL and not (job.funding_source=="trial" and not job.trial_settled)):
         return
     if job.status == "in_progress" and status == "queued":
         return
@@ -926,6 +1069,8 @@ def apply_status(job, result):
     job.updated_at = now()
     job.mage_request_id = result.get("request_id") or job.mage_request_id
     billing = result.get("billing") or {}
+    if job.funding_source == "trial" and job.status in TERMINAL and "gems_charged" in billing:
+        job.trial_settled = 1
     job.gems_charged = billing.get("gems_charged", job.gems_charged)
     job.gems_refunded = billing.get("gems_refunded", job.gems_refunded)
     if status == "completed":
@@ -934,7 +1079,7 @@ def apply_status(job, result):
         if item:
             job.output_url = item["url"] if MOCK else media_url(item["url"])
             job.expires_at = item.get("expires_at")
-        else:
+        elif not job.output_url:
             job.status = "failed"
             job.error_message = "No usable media was returned. Try creating another version."
     elif status in {"failed", "cancelled"}:
@@ -944,6 +1089,9 @@ def apply_status(job, result):
 def submit(job_id):
     with Session() as db:
         job = db.get(Generation, job_id)
+        funding_source.set(job.funding_source)
+        require_key()
+        check_identifier(job.credential_id)
         if job.mage_request_id or job.status in TERMINAL:
             return public_job(job)
         if MOCK:
@@ -953,14 +1101,18 @@ def submit(job_id):
                 with Mage(timeout=20, max_retries=1) as mage:
                     result = mage.generate(job.architecture, job.submitted_config, idempotency_key=job.idempotency_key)
             except MageAPIError as error:
+                provider_auth_error(error)
                 if error.request_id:
                     result = {"request_id": error.request_id, "status": "queued"}
                 elif 400 <= error.status < 500 and error.status != 408:
-                    result = {"status": "failed"}
+                    result = {"status": "failed", "billing":{"gems_charged":0,"gems_refunded":0}}
                 else:
                     return public_job(job)
-            except MageError:
+            except MageError as error:
+                provider_auth_error(error)
                 return public_job(job)
+        if MOCK and job.funding_source=="trial" and result.get("status") in TERMINAL:
+            result["billing"]={"gems_charged":0,"gems_refunded":0}
         db.refresh(job, with_for_update=True)
         apply_status(job, result)
         db.commit()
@@ -975,8 +1127,17 @@ def assign_draft_title(db, project, title):
 
 
 def create_generation(data, request, kind):
+    funding_source.set("trial" if data.funding == "trial" else None)
+    require_key()
     owner = request.state.owner
+    if data.funding == "trial":
+        if data.action != "create" or data.selection_mode != "auto" or data.model_params or data.architecture or data.model_id:
+            raise HTTPException(401,"Connect your Mage key for custom settings or additional changes.")
+        with Session() as db:
+            owned_project(db, owner, data.project_id)
+        trial.ensure_claim(request, data.trial_token)
     payload = data.model_dump(mode="json")
+    payload.pop("trial_token", None)
     key = hashlib.sha256(f"{owner}:{data.idempotency_key}".encode()).hexdigest()
     with Session.begin() as db:
         # Lock before lookup so concurrent identical submissions share the same durable row.
@@ -984,17 +1145,19 @@ def create_generation(data, request, kind):
         existing = db.scalar(select(Generation).where(Generation.idempotency_key == key))
         if existing:
             previous = {**existing.request_payload}
+            previous.setdefault("funding", "byok")
             previous.setdefault("character_ids", None)
             previous.setdefault("reanimate_from_id", None)
             if previous != payload or existing.type != kind:
                 raise HTTPException(409, "This submission key was already used.")
             job_id = existing.id
         else:
+            reservation = trial.reserve(db, request, data, kind) if data.funding == "trial" else 0
             reserve(db, owner)
             instruction, architecture, model_id, config, ref, source, mode, cast = prepare(db, data, kind, owner)
             if kind == "manga":
                 assign_draft_title(db, owned_project(db, owner, data.project_id), instruction)
-            job = Generation(project_id=data.project_id, parent_id=data.parent_id, source_manga_id=source.id if source else None,
+            job = Generation(funding_source="trial" if data.funding=="trial" else "byok" if REQUIRE_USER_API_KEY else "server", trial_reserve=reservation, credential_id=identifier(), project_id=data.project_id, parent_id=data.parent_id, source_manga_id=source.id if source else None,
                              reference_asset_id=ref, type=kind, action=data.action, selection_mode=mode, user_prompt=instruction,
                              model_prompt=config["prompt"], architecture=architecture, model_id=model_id,
                              model_params_json={k:v for k,v in config.items() if k in {"aspect_ratio","duration","resolution","audio","generate_audio","draft"}},
@@ -1076,8 +1239,11 @@ def active_generations(request: Request):
 def cancel(job_id: str, request: Request):
     with Session() as db:
         job = owned_job(db, request.state.owner, job_id)
-        if job.status in TERMINAL:
+        if job.status in TERMINAL and not (job.funding_source=="trial" and not job.trial_settled):
             return public_job(job)
+        funding_source.set(job.funding_source)
+        require_key()
+        check_identifier(job.credential_id)
         if not job.mage_request_id:
             raise HTTPException(409, "The submission is still being confirmed. Try again shortly.")
         if MOCK:
@@ -1086,8 +1252,11 @@ def cancel(job_id: str, request: Request):
             try:
                 with Mage(timeout=15, max_retries=1) as mage:
                     result = mage.requests.cancel(job.mage_request_id)
-            except MageError:
+            except MageError as error:
+                provider_auth_error(error)
                 raise HTTPException(503, "Could not stop the creation. Check its status again.")
+        if MOCK and job.funding_source=="trial" and result.get("status") in TERMINAL:
+            result["billing"]={"gems_charged":0,"gems_refunded":0}
         db.refresh(job, with_for_update=True)
         apply_status(job, result)
         db.commit()
@@ -1098,8 +1267,11 @@ def cancel(job_id: str, request: Request):
 def generation(job_id: str, request: Request):
     with Session() as db:
         job = owned_job(db, request.state.owner, job_id)
-        if job.status in TERMINAL:
+        if job.status in TERMINAL and not (job.funding_source=="trial" and not job.trial_settled):
             return public_job(job)
+        funding_source.set(job.funding_source)
+        require_key()
+        check_identifier(job.credential_id)
         if not job.mage_request_id:
             # Replay the durable submission with its original provider idempotency key.
             db.close()
@@ -1115,8 +1287,11 @@ def generation(job_id: str, request: Request):
             try:
                 with Mage(timeout=10, max_retries=0) as mage:
                     result = mage.requests.get(job.mage_request_id)
-            except MageError:
+            except MageError as error:
+                provider_auth_error(error)
                 return public_job(job)
+        if MOCK and job.funding_source=="trial" and result.get("status") in TERMINAL:
+            result["billing"]={"gems_charged":0,"gems_refunded":0}
         db.refresh(job, with_for_update=True)
         apply_status(job, result)
         db.commit()

@@ -1,0 +1,37 @@
+import {test,expect} from "@playwright/test";
+test.skip(process.env.SPONSORED_TRIAL_ENABLED!=="true","Sponsored trial suite");
+test("sponsored showcase animation verifies before cloning; refinement requires BYOK",async({page})=>{
+ const calls=[];
+ page.on("request",request=>{if(request.method()==="POST")calls.push(new URL(request.url()).pathname);});
+ await page.goto("/");
+ await expect(page.getByText(/Free manga: available/)).toBeVisible();
+ await page.getByRole("button",{name:"Explore sample story"}).click();
+ await page.getByRole("button",{name:"Change this page",exact:true}).click();
+ await expect(page.getByRole("dialog",{name:"Connect Mage API Key"})).toBeVisible();
+ await page.getByRole("button",{name:"Close",exact:true}).click();
+ await page.getByRole("button",{name:"Bring to life",exact:true}).click();
+ await expect(page.locator(".workspace-title h1")).toHaveText("This Ends Tonight");
+ expect(calls.indexOf("/api/trial/claim")).toBeGreaterThanOrEqual(0);
+ expect(calls.indexOf("/api/trial/claim")).toBeLessThan(calls.indexOf("/api/showcase/sample-rooftop/clone"));
+});
+test("one sponsored manga and animation survive refresh then require BYOK",async({page})=>{
+ await page.goto("/");
+ await expect(page.getByText(/Free manga: available/)).toBeVisible();
+ await page.getByLabel("What story do you want to create?").fill("A cat watching rain");
+ await page.locator("form.composer").getByRole("button",{name:"Create manga"}).click();
+ await expect(page.getByRole("button",{name:/^Bring to life/})).toBeEnabled({timeout:15000});
+ await expect(page.getByRole("dialog",{name:"Connect Mage API Key"})).toHaveCount(0);
+ await page.getByRole("button",{name:/^Bring to life/}).click();
+ await page.reload();
+ await expect(page.getByLabel("Anime preview")).toBeVisible({timeout:25000});
+ await page.getByLabel("What story do you want to create?").fill("A second page");
+ await page.locator("form.composer").getByRole("button",{name:"Create manga"}).click();
+ await expect(page.getByRole("dialog",{name:"Connect Mage API Key"})).toBeVisible();
+ await page.getByLabel("API key",{exact:true}).fill("mage_sk_after_trial");
+ await page.getByRole("button",{name:"Verify & Connect"}).click();
+ const created=page.waitForResponse(response=>response.url().endsWith("/api/generations/manga")&&response.request().method()==="POST");
+ await page.locator("form.composer").getByRole("button",{name:"Create manga"}).click();
+ const response=await created;
+ expect(response.status()).toBe(202);
+ expect((await response.json()).funding_source).toBe("byok");
+});

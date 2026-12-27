@@ -12,7 +12,7 @@ This file records current implementation contracts for future work. Read the rel
 | `frontend/tests/` | Isolated Playwright journeys |
 | `backend/main.py` | FastAPI entry point, owned routes, media and generation orchestration |
 | `backend/app/` | Configuration, database, catalog, model routing, and prompts |
-| `backend/migrations/` | Alembic revisions through `0005_upload_sign_events` |
+| `backend/migrations/` | Alembic revisions through `0008_trial_verification_attempts` |
 | `backend/tests/` | Mock API and workflow regressions |
 | `vercel.json` | Same-origin web/API service routing |
 
@@ -28,11 +28,11 @@ npm run build
 npx playwright test
 ```
 
-Playwright starts both services on isolated ports with mock SQLite. Keep user-run servers separate from its `.next-playwright` build directory. At the last cleanup, 42 backend tests, 23 Playwright tests, TypeScript, and the production build passed. The repository has no configured ESLint command.
+Playwright starts both services on isolated ports with mock SQLite. Keep user-run servers separate from its `.next-playwright` build directory. At the last cleanup, 63 backend tests, 35 Playwright checks, TypeScript, and the production build passed. The repository has no configured ESLint command.
 
 ## Configuration and deployment
 
-`.env.example` is the public template. Production requires `MAGE_API_KEY`, `DATABASE_URL`, and `SESSION_SECRET`. `MIGRATION_DATABASE_URL` uses a direct or session-pooler PostgreSQL connection. Runtime `DATABASE_URL` uses the Supabase transaction pooler with mandatory TLS. The server-only `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` enable private Storage. `SUPABASE_UPLOAD_BUCKET`, `SUPABASE_CHARACTER_BUCKET`, and `SUPABASE_DOWNLOAD_BUCKET` default to the corresponding `mangaka-*` names. `SHOW_GEM_BALANCE` and frontend build-time `NEXT_PUBLIC_SHOW_GEM_BALANCE` are false by default.
+`.env.example` is the public template. Production requires `DATABASE_URL` and `SESSION_SECRET`. Server-funded and sponsored modes also require `MAGE_API_KEY`; pure BYOK does not. `MIGRATION_DATABASE_URL` uses a direct or session-pooler PostgreSQL connection. Runtime `DATABASE_URL` uses the Supabase transaction pooler with mandatory TLS. The server-only `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` enable private Storage. `SUPABASE_UPLOAD_BUCKET`, `SUPABASE_CHARACTER_BUCKET`, and `SUPABASE_DOWNLOAD_BUCKET` default to the corresponding `mangaka-*` names. `SHOW_GEM_BALANCE` and frontend build-time `NEXT_PUBLIC_SHOW_GEM_BALANCE` are false by default.
 
 `vercel.json` routes `/api/*` to FastAPI and all other paths to Next.js through one browser origin. When separate Vercel projects are necessary, use the frontend `BACKEND_ORIGIN` rewrite. Apply Alembic migrations before deploying API changes. The Vercel API function limit is 300 seconds for media transfer. Do not expose Mage or Supabase service credentials to the browser. Keep Mage automatic top-up off.
 
@@ -56,9 +56,9 @@ Character records allow a name plus description, portrait, or both. Portraits ar
 
 ## Mage catalog and routing
 
-`backend/app/catalog.py` contains the 13 benchmark-selected Custom variants. The live Mage catalog supplies current capabilities, required fields, per-model options, media roles, and reference limits. Cache successful snapshots for 15 minutes and use the last valid one during an outage; show Custom temporarily unavailable if none exists. The server validates every paid configuration before submission. Do not silently substitute a model or pass reserved prompt/model/media fields through advanced parameters.
+`backend/app/catalog.py` contains the curated benchmark-selected Custom variants. The live Mage catalog supplies current capabilities, required fields, per-model options, media roles, and reference limits. Cache successful snapshots for 15 minutes and use the last valid one during an outage; show Custom temporarily unavailable if none exists. The server validates every paid configuration before submission. Do not silently substitute a model or pass reserved prompt/model/media fields through advanced parameters.
 
-Auto manga uses `nano_banana_v2` / `nano-banana-v3`, 2K, 2:3. Auto anime uses `lemon` / `lemon-2`, 720p, 16:9, eight seconds, native audio. Both defaults remain selectable in Custom. Auto defaults and prompt selection live in the backend model router. Uploaded pages preserve their layout; generated pages use the original four-panel prompt contract. Anime adapts the full source page without cropping, stitching, or panel segmentation.
+Auto manga uses `nano_banana_v2` / `nano-banana-v3`, 2K, 2:3. Legacy Auto anime uses `lemon` / `lemon-2`, 720p, 16:9, eight seconds, native audio. Both defaults remain selectable in Custom. Auto defaults and prompt selection live in the backend model router. Uploaded pages preserve their layout; generated pages use the original four-panel prompt contract. Anime adapts the full source page without cropping, stitching, or panel segmentation.
 
 Cast portraits follow the source or one-off image in reference order. Count only portraits actually submitted against model capacity. Preserve each model's input roles. In particular, Melon frame inputs and reference images cannot be mixed. For compatible Custom video editing, send the prior clip in the catalog-defined field; otherwise make a new take from the linked manga when that operation supports it. Explain the operation before submission. `POST /api/generations/{anime_id}/reanimate` always makes a new take from the exact manga page, using the selected anime's saved settings and Cast as defaults and no prior MP4 input.
 
@@ -66,7 +66,7 @@ The backend submits once with `mage.generate(..., idempotency_key=stored_key)` a
 
 ## Spending and upload safety
 
-The application has no Gem budget. Mage's available balance and insufficient-funds response bound spending, with automatic top-up disabled. Admission permits at most three active jobs per session and six globally, counting jobs updated or created within 30 minutes. Paid starts are limited to ten per session per rolling minute. Upload signing is limited to 20 per session and 120 globally per minute. All limits are configurable. Existing outputs and free uploads remain accessible when paid creation is unavailable.
+Legacy mode has no application Gem budget; sponsored mode has the separate admission cap documented below. Mage's available balance and insufficient-funds response bound spending, with automatic top-up disabled. Admission permits at most three active jobs per session and six globally, counting jobs updated or created within 30 minutes. Paid starts are limited to ten per session per rolling minute. Upload signing is limited to 20 per session and 120 globally per minute. All limits are configurable. Existing outputs and free uploads remain accessible when paid creation is unavailable.
 
 Persist the job and reservation before the outgoing Mage request. Bind the provider idempotency key to the saved payload. Duplicate browser requests share the durable row, and uncertain responses recover with the same key. A deliberate new version gets a fresh key. Do not remove an uncertain protective reservation until status and billing are known.
 
@@ -91,6 +91,17 @@ Private Supabase Storage provides durable character copies and MP4 download copi
 
 ## Migrations and reference measurements
 
-`0001_initial` creates projects, assets, generations, lineage, billing, and reservations. `0002_story_cast` adds characters, durable asset keys, and Cast snapshots. `0003_verified_uploads` adds persistent upload verification. `0004_optional_portraits` permits description-only Cast. `0005_upload_sign_events` adds durable UTC upload-signing admission events and indexes. The configured production-style database was previously confirmed at revision `0004_optional_portraits`; apply the new revision before deploying this API.
+`0001_initial` creates projects, assets, generations, lineage, billing, and reservations. `0002_story_cast` adds characters, durable asset keys, and Cast snapshots. `0003_verified_uploads` adds persistent upload verification. `0004_optional_portraits` permits description-only Cast. `0005_upload_sign_events` adds durable UTC upload-signing admission events and indexes. The configured production-style database was previously confirmed at revision `0004_optional_portraits`; apply migration head `0008_trial_verification_attempts` before deploying this API.
 
 The Nano Banana 3 2K benchmark charged 76 Gems. A five-second Lemon 2 720p benchmark with audio charged 1,113 Gems; the eight-second Auto price remains unverified. Historical Melon Pro 720p/10s records charged 1,050 Gems without audio and 1,129 Gems with audio. These are observations, not price guarantees. Use exact billing from each Mage response. No paid generation is needed for routine regression tests.
+
+
+## BYOK and sponsored-trial contracts
+
+Both BYOK flags default false. Legacy mode ignores visitor credential headers and retains hidden balance behavior. Pure BYOK never falls back to the owner key. Hybrid mode additionally requires SPONSORED_TRIAL_ENABLED and a server key; visitor and server-funded jobs must keep their saved funding source through submission, recovery, polling, cancellation, and uploads. Browser keys are never persisted by the server. Use request-local clients, sanitize provider errors, reject redirects on credential-bearing browser requests, and never log headers, provider exception bodies, or traceback locals. HMAC credential identifiers are internal and must not appear in public job DTOs. Keep SESSION_SECRET stable.
+
+Trial admission and reservations are durable and serialized. One manga and one initial animation are available per anonymous session; Custom/refinement/regeneration requires BYOK. The shared lifetime admission cap defaults to 150,000 Gems, with 250/2,250 per-job reservations and a 2,500 per-session admission allowance. Unknown billing retains its reservation. Confirmed zero-charge/refunded failures allow deliberate retries, at most three starts per type. Preserve terminal state and existing media during billing-only reconciliation. Trial IP records contain keyed hashes, with IPv6 /64 grouping. Trust forwarded IPs only at the supported hosting boundary.
+
+Turnstile verification must occur outside the shared database admission lock. Record failed verification attempts durably before the network call; enforce five per session/IP and 120 globally per rolling minute. Recheck eligibility/IP limits under a short lock before recording a successful claim. Migration 0008 adds the verification-attempt table. A request must not self-assert successful verification. Local mocks may bypass the external check, but production may not. Test replay, failed attempts, concurrency, and network errors without live provider calls.
+
+Browser credential versions prevent delayed responses from clearing/replacing a newer key. Closing verification or disconnecting cancels its pending request. Showcase media stays read-only until copied into an owned project; sponsored animation requires the trial claim, while page refinement requires BYOK. Clone retries reuse one idempotency key. Keep setup commands and owner configuration in README rather than a separate BYOK document. Current head is 0008_trial_verification_attempts; apply against the direct/session-pooler migration URL, never the runtime transaction pooler. No deployment or paid verification is implied by code changes.
