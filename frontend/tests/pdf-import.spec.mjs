@@ -4,6 +4,44 @@ import {readFile} from "node:fs/promises";
 import {importTitle,renderScale,selectedPages,readMangaPdf} from "../src/lib/pdfImport.ts";
 import {resolveMangaPages,uniquePages} from "../src/lib/pdfExport.ts";
 async function document(pages){const pdf=await PDFDocument.create();const font=await pdf.embedFont(StandardFonts.Helvetica);for(let i=1;i<=pages;i++){const page=pdf.addPage([300,450]);page.drawRectangle({x:10,y:10,width:280,height:430,color:rgb(.8,.8-i*.02,.7)});page.drawText(`Page ${i}`,{x:40,y:300,font,size:28});}return Buffer.from(await pdf.save());}
+
+test("Escape pauses an active PDF import and remaining pages can resume",async({page})=>{
+ test.skip(process.env.NEXT_PUBLIC_REQUIRE_USER_API_KEY==="true","Keyless import regression");
+ let release;
+ const gate=new Promise(resolve=>{release=resolve;});
+ let signs=0,registrations=0;
+ await page.route("**/api/uploads/sign",async route=>{
+  signs++;
+  if(signs===1)await gate;
+  await route.continue();
+ });
+ page.on("response",response=>{if(response.url().endsWith("/api/generations/upload-manga")&&response.ok())registrations++;});
+ await page.goto("/");
+ await expect(page.getByRole("button",{name:"Upload your own manga"})).toBeEnabled();
+ const input=page.locator('input[type=file][accept*="application/pdf"]');
+ await input.setInputFiles({name:"Keyboard_Pause.pdf",mimeType:"application/pdf",buffer:await document(2)});
+ const dialog=page.getByRole("dialog",{name:"Import Manga PDF"});
+ await expect(dialog.getByText("2 / 10 pages selected")).toBeVisible();
+ try{
+  await dialog.getByRole("button",{name:"Import 2 pages",exact:true}).click();
+  await expect.poll(()=>signs).toBe(1);
+  await expect(dialog.getByRole("button",{name:"Close PDF import"})).toBeDisabled();
+  await page.keyboard.press("Escape");
+ }finally{release();}
+ await expect(dialog.getByRole("status")).toContainText("Remaining pages are paused.");
+ expect(signs).toBe(1);
+ expect(registrations).toBe(1);
+ await dialog.getByRole("button",{name:"Retry remaining"}).click();
+ await expect(dialog).toHaveCount(0);
+ expect(signs).toBe(2);
+ expect(registrations).toBe(2);
+ await expect(page.getByRole("navigation",{name:"Manga pages"}).getByRole("button")).toHaveCount(2);
+ // Escape still closes an idle importer.
+ await input.setInputFiles({name:"Idle.pdf",mimeType:"application/pdf",buffer:await document(1)});
+ await expect(dialog).toBeVisible();
+ await page.keyboard.press("Escape");
+ await expect(dialog).toHaveCount(0);
+});
 test("PDF import validation and slot identity",async()=>{
  expect(importTitle("The_Epic-Battle.pdf")).toBe("The Epic Battle");expect(selectedPages(Array.from({length:14},(_,i)=>i+1),10)).toHaveLength(10);expect(renderScale(10000,5000)*10000).toBeLessThanOrEqual(2048);
  await expect(readMangaPdf(new File(["not PDF"],"bad.pdf"))).rejects.toThrow("valid PDF");

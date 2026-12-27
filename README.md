@@ -137,3 +137,9 @@ The root `vercel.json` defines web and API services on one origin. If Vercel Ser
 The studio animates the full manga page without panel segmentation or stitching. Auto eight-second Lemon 2 cost and latency have not been independently measured; a five-second benchmark charged 1,113 Gems. Temporary Mage media has a finite lifetime, so durable access depends on Storage configuration and successful copying. The public example is bundled media; its source is separate from a visitor's projects.
 
 For route contracts, data lineage, model compatibility, and implementation guidance, see [AGENTS.md](AGENTS.md).
+
+### Finding saved stories
+
+My Stories refreshes when opened and offers Retry for connection errors. Stories belong to the signed anonymous browser session, not to the connected Mage key. Keep the same hostname and browser profile, preserve the session cookie, and keep `SESSION_SECRET` stable across restarts. `localhost` and `127.0.0.1` have separate cookies.
+
+If the library is unexpectedly empty, confirm that the backend still uses the database where those stories were created. The manual trial and Playwright SQLite databases are separate from live data; switching `DATABASE_URL` does not migrate earlier projects. Preserve the original database and session configuration when investigating. An expired image does not delete its story, and reconnecting a key does not recover a different anonymous session.

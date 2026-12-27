@@ -4,7 +4,7 @@ test("sponsored showcase animation verifies before cloning; refinement requires 
  const calls=[];
  page.on("request",request=>{if(request.method()==="POST")calls.push(new URL(request.url()).pathname);});
  await page.goto("/");
- await expect(page.getByText(/Free manga: available/)).toBeVisible();
+ await expect(page.locator(".trial-item").filter({hasText:"Free manga"}).getByText("Available",{exact:true})).toBeVisible();
  await page.getByRole("button",{name:"Explore sample story"}).click();
  await page.getByRole("button",{name:"Change this page",exact:true}).click();
  await expect(page.getByRole("dialog",{name:"Connect Mage API Key"})).toBeVisible();
@@ -16,7 +16,7 @@ test("sponsored showcase animation verifies before cloning; refinement requires 
 });
 test("one sponsored manga and animation survive refresh then require BYOK",async({page})=>{
  await page.goto("/");
- await expect(page.getByText(/Free manga: available/)).toBeVisible();
+ await expect(page.locator(".trial-item").filter({hasText:"Free manga"}).getByText("Available",{exact:true})).toBeVisible();
  await page.getByLabel("What story do you want to create?").fill("A cat watching rain");
  await page.locator("form.composer").getByRole("button",{name:"Create manga"}).click();
  await expect(page.getByRole("button",{name:/^Bring to life/})).toBeEnabled({timeout:15000});

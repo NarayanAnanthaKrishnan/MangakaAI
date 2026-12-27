@@ -17,6 +17,7 @@ test("sample PDF is keyless and connection defaults to tab storage",async({page}
  await expect(page.getByRole("button",{name:"~5,000 Gems"})).toBeVisible();
  expect(await page.evaluate(()=>sessionStorage.getItem("mangaka-mage-key"))).toBe("mage_sk_browser_test");
  expect(await page.evaluate(()=>localStorage.getItem("mangaka-mage-key"))).toBeNull();
+ await page.getByRole("button",{name:/Gems|Mage connected/}).click();
  await page.getByRole("button",{name:"Disconnect / Forget key"}).click();
  expect(await page.evaluate(()=>sessionStorage.getItem("mangaka-mage-key"))).toBeNull();
 });
@@ -30,12 +31,13 @@ test("upload prompts for a key; remembering persists and sends the key only to A
  const verified=page.waitForRequest(r=>r.url().endsWith("/api/byok/verify"));
  await page.getByRole("button",{name:"Verify & Connect"}).click();
  expect((await verified).headers()["x-mage-api-key"]).toBe("mage_sk_remember_test");
- await expect(page.getByRole("button",{name:"Disconnect / Forget key"})).toBeVisible();
+ await expect(page.getByRole("button",{name:/Gems|Mage connected/})).toBeVisible();
  expect(await page.evaluate(()=>localStorage.getItem("mangaka-mage-key"))).toBe("mage_sk_remember_test");
  expect(await page.evaluate(()=>sessionStorage.getItem("mangaka-mage-key"))).toBeNull();
  const models=page.waitForRequest(r=>r.url().endsWith("/api/models"));
  await page.reload();
  expect((await models).headers()["x-mage-api-key"]).toBe("mage_sk_remember_test");
+ await page.getByRole("button",{name:/Gems|Mage connected/}).click();
  await page.getByRole("button",{name:"Disconnect / Forget key"}).click();
  expect(await page.evaluate(()=>localStorage.getItem("mangaka-mage-key"))).toBeNull();
 });

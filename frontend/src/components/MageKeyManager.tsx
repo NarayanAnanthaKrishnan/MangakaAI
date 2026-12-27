@@ -7,6 +7,7 @@ export function MageKeyManager() {
         return; last = Date.now(); const requestedKey = mageKey(); void fetch("/api/balance", { redirect: "error", headers: keyHeaders(), credentials: "same-origin", cache: "no-store" }).then(r => r.ok ? r.json() : null).then(data => { if (data && mageKey() === requestedKey)
         setBalance(data.remaining_gems); }).catch(() => { }); }; const visible = () => { if (!document.hidden)
         refresh(); }; refresh(); window.addEventListener("mage-balance-refresh", refresh); document.addEventListener("visibilitychange", visible); return () => { window.removeEventListener("mage-balance-refresh", refresh); document.removeEventListener("visibilitychange", visible); }; }, [connected]);
+    const [visible, setVisible] = useState(false);
     const verification = useRef<AbortController | null>(null);
     const cancel = () => { verification.current?.abort(); setBusy(false); setValue(""); setOpen(false); };
     useEffect(() => () => verification.current?.abort(), []);
@@ -46,16 +47,17 @@ export function MageKeyManager() {
     }
     if (!BYOK)
         return null;
-    return <><button className="outline" onClick={() => setOpen(true)}>{connected ? balance === null ? "Mage connected" : "~" + balance.toLocaleString() + " Gems" : "Connect key"}</button>{connected && <button className="text-button" onClick={() => { verification.current?.abort(); forgetKey(); setValue(""); setBalance(null); }}>Disconnect / Forget key</button>}{open && <div className="overlay"><section className="drawer" role="dialog" aria-modal="true" aria-label="Connect Mage API Key" onKeyDown={e => { if (e.key === "Escape")
-        cancel(); if (e.key === "Tab") {
-        const nodes = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),input,a'));
-        if (e.shiftKey && document.activeElement === nodes[0]) {
-            e.preventDefault();
-            nodes.at(-1)?.focus();
-        }
-        else if (!e.shiftKey && document.activeElement === nodes.at(-1)) {
-            e.preventDefault();
-            nodes[0]?.focus();
-        }
-    } }}><h2>Connect Mage API Key</h2><p><a href="https://www.mage.space/api?tab=api-keys" target="_blank" rel="noreferrer">Mage &rarr; API (Beta) &rarr; API Keys &rarr; Create API key</a>. Copy it once; use a dedicated key you can revoke anytime.</p><p>API access requires a Gem pack or membership (free web-app Gems don't apply to API calls). Your key stays in this browser and is sent over HTTPS only to proxy your Mage requests. We don't store or log it.</p><label>API key<input ref={input} type="password" autoComplete="off" value={value} placeholder="mage_sk_..." onChange={e => setValue(e.target.value)}/></label><label><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)}/>Remember key in this browser</label><p>Off: this tab only. Stories are tied to this browser's anonymous session.</p>{error && <p role="alert">{error}</p>}<button className="primary" disabled={busy || !value.trim()} onClick={() => void verify()}>Verify &amp; Connect</button><button onClick={cancel}>Close</button></section></div>}</>;
+    return <><button className="outline" onClick={() => {setError(""); setVisible(false); setOpen(true);}}>{connected ? balance === null ? "Mage connected" : "~" + balance.toLocaleString() + " Gems" : "Connect key"}</button>{open && <div className="overlay" onClick={cancel}><section className="drawer key-drawer" role="dialog" aria-modal="true" aria-label="Connect Mage API Key" onClick={e=>e.stopPropagation()}>
+      <div className="drawer-head"><div><span className="eyebrow">YOUR CREATIVE DESK</span><h2>Connect Mage API Key</h2></div><button className="close" aria-label="Close key settings" onClick={cancel}>&#215;</button></div>
+      <p className="muted">Use your own Gems to keep creating, refining, and animating.</p>
+      {connected && <div className="settings-note"><strong>Mage connected</strong><p>Your key is ready for new creations.</p><button className="outline" onClick={()=>{verification.current?.abort();setBusy(false);forgetKey();setValue("");setBalance(null);}}>Disconnect / Forget key</button></div>}
+      <div className="settings-note"><strong>Get your API key</strong><p>In Mage, open API (Beta) / API Keys and create a dedicated key you can revoke anytime.</p><a href="https://www.mage.space/api?tab=api-keys" target="_blank" rel="noreferrer">Open Mage API keys</a><p>API access requires a Gem pack or membership. Free web-app Gems do not apply.</p></div>
+      <form className="key-form" onSubmit={e=>{e.preventDefault();if(!busy&&value.trim())void verify();}}>
+        <label htmlFor="mage-api-key">API key</label><div className="key-input"><input id="mage-api-key" ref={input} type={visible?"text":"password"} autoComplete="off" spellCheck={false} value={value} placeholder="mage_sk_..." aria-describedby="key-privacy" onChange={e=>setValue(e.target.value)}/><button type="button" className="text-button" aria-pressed={visible} onClick={()=>setVisible(!visible)}>{visible?"Hide":"Show"}</button></div>
+        <label className="remember-option"><input type="checkbox" checked={remember} onChange={e=>setRemember(e.target.checked)}/><span>Remember key in this browser<small>{remember?"Stays connected after you close this browser.":"Off: kept in this tab only."}</small></span></label>
+        <p id="key-privacy" className="muted">Your key stays in this browser and is sent over HTTPS to proxy your Mage requests. We do not store or log it on the server.</p>
+        {error&&<p className="inline-error" role="alert">{error}</p>}
+        <div className="drawer-actions"><button className="primary full" disabled={busy||!value.trim()}>{busy?"Verifying...":"Verify & Connect"}</button><button type="button" className="outline full" onClick={cancel}>Close</button></div>
+      </form><p className="session-note">Stories belong to this browser's anonymous session, independently of your Mage key.</p>
+    </section></div>}</>;
 }
