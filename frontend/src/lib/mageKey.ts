@@ -41,7 +41,7 @@ export async function refreshTrial() { if (!BYOK)
     }
 }
 catch { } }
-export function trialEligible(kind?: string) { return !mageKey() && !!trial?.enabled && (kind ? !!trial.available[kind] : Object.values(trial.available).some(Boolean)); }
+export function trialEligible(kind?: string) { if(kind&&kind!=="manga")return false; return !mageKey() && !!trial?.enabled && (kind ? !!trial.available[kind] : Object.values(trial.available).some(Boolean)); }
 export async function trialToken(): Promise<string> { if (!trial?.challenge_required)
     return ""; return new Promise((resolve, reject) => window.dispatchEvent(new CustomEvent("trial-challenge", { detail: { resolve, reject } }))); }
 export function needKey(kind?: string) { if (BYOK && !mageKey() && !trialEligible(kind)) {

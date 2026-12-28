@@ -14,7 +14,6 @@ def sponsored(byok, monkeypatch):
     for module in (main, config, trial):
         monkeypatch.setattr(module, "SPONSORED_TRIAL_ENABLED", True)
     monkeypatch.setattr(trial, "ip_key", lambda request: "test-network")
-    monkeypatch.setitem(config.AUTO, "anime", {"architecture":"melon","model_id":"melon-pro","params":{"duration":"5","resolution":"720p","aspect_ratio":"16:9","generate_audio":True}})
     return trial
 
 
@@ -1532,3 +1531,45 @@ def test_pdf_import_provenance_capacity_and_ownership(client):
     assert client.post("/api/uploads/sign",json={"content_type":"application/pdf","size":100}).status_code == 422
     with TestClient(app) as stranger:
         assert stranger.post("/api/generations/upload-manga",json=payload).status_code == 404
+
+
+def test_trial_video_requires_visitor_key(client, sponsored, monkeypatch):
+    import main
+    project = new_project(client)
+    monkeypatch.setattr(main, 'submit', lambda *_: (_ for _ in ()).throw(AssertionError('Video was submitted')))
+    response = client.post('/api/generations/anime', json={'project_id':project,'funding':'trial'})
+    assert response.status_code == 401
+    state=client.get('/api/trial').json()
+    assert state['available']['anime'] is False and state['states']['anime']=='requires_key'
+    assert sponsored.TRIAL_SESSION_GEMS == 250
+
+
+def test_uncertain_job_isolated_from_unrelated_owner(client, monkeypatch):
+    import main
+    project=new_project(client)
+    client.post('/api/generations/manga',json={'project_id':project,'user_prompt':'Cat'})
+    monkeypatch.setattr(main,'MOCK',False)
+    with Session() as db: main.reserve(db,'unrelated-owner')
+
+
+def test_trial_manga_config_does_not_override_paid_auto(client, sponsored, monkeypatch):
+    from app.model_router import auto_settings
+    from app.credentials import funding_source
+    from app.config import AUTO
+    original=dict(AUTO['anime'])
+    funding_source.set('trial')
+    try:
+        assert auto_settings('manga')['params']=={'resolution':'2K','aspect_ratio':'2:3'}
+        assert auto_settings('anime')==original
+    finally: funding_source.set(None)
+
+
+def test_visitor_key_funds_video_after_free_manga(client,sponsored,monkeypatch):
+    monkeypatch.setattr(sponsored,"TRIAL_IP_SESSIONS",100)
+    project=new_project(client)
+    response=client.post('/api/generations/manga',json={'project_id':project,'funding':'trial','user_prompt':'A cat'})
+    manga=finish(client,response.json())
+    response=client.post('/api/generations/anime',json={'project_id':project,'source_manga_id':manga['id']},headers={'X-Mage-Api-Key':'mage_sk_visitor_video'})
+    assert response.status_code==202,response.text
+    assert response.json()['funding_source']=='byok'
+    assert response.json()['model_id']=='lemon-2'

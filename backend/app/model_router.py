@@ -2,11 +2,16 @@ from fastapi import HTTPException
 from jsonschema import Draft202012Validator
 
 from .catalog import catalog
-from .config import AUTO
+from .config import AUTO, TRIAL_MANGA
+from .credentials import funding_source
+
+def auto_settings(kind):
+    return TRIAL_MANGA if kind == "manga" and funding_source.get() == "trial" else AUTO[kind]
+
 
 def resolve_model(kind, mode, architecture, model_id):
     if mode == "auto":
-        default = AUTO[kind]
+        default = auto_settings(kind)
         architecture, model_id = default["architecture"], default["model_id"]
     model = next((m for m in catalog.get() if m["architecture"] == architecture and m["model_id"] == model_id), None)
     if not model or model["type"] != ("image" if kind == "manga" else "video"):
@@ -18,7 +23,7 @@ def route(kind, mode, architecture, model_id, params, prompt, image=None, video=
     model = resolve_model(kind, mode, architecture, model_id)
     architecture, model_id = model["architecture"], model["model_id"]
     if mode == "auto":
-        params = {**AUTO[kind]["params"], **({"aspect_ratio": params["aspect_ratio"]} if "aspect_ratio" in params else {})}
+        params = {**auto_settings(kind)["params"], **({"aspect_ratio": params["aspect_ratio"]} if "aspect_ratio" in params else {})}
     elif kind == "anime" and "duration" in model["defaults"]:
         params = {"duration": model["defaults"]["duration"], **params}
     config = {"prompt": prompt}

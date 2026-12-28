@@ -25,7 +25,7 @@ if not SECRET:
     raise RuntimeError("Configure SESSION_SECRET")
 SPONSORED_TRIAL_ENABLED = flag("SPONSORED_TRIAL_ENABLED", "false")
 TRIAL_TOTAL_GEMS = int(os.getenv("TRIAL_TOTAL_GEMS", "150000"))
-TRIAL_SESSION_GEMS = 2500
+TRIAL_SESSION_GEMS = 250
 TRIAL_IP_SESSIONS = int(os.getenv("TRIAL_IP_SESSIONS", "3"))
 REQUIRE_USER_API_KEY = flag("REQUIRE_USER_API_KEY", "false")
 if SPONSORED_TRIAL_ENABLED and not REQUIRE_USER_API_KEY:
@@ -60,6 +60,4 @@ AUTO = {
     },
 }
 
-if SPONSORED_TRIAL_ENABLED:
-    AUTO["manga"] = {"architecture":"nano_banana_v2", "model_id":"nano-banana-v3", "params":{"resolution":"2K", "aspect_ratio":"2:3"}}
-    AUTO["anime"] = {"architecture":"melon", "model_id":"melon-pro", "params":{"resolution":"720p", "aspect_ratio":"16:9", "duration":"5", "generate_audio":True}}
+TRIAL_MANGA = {"architecture":"nano_banana_v2", "model_id":"nano-banana-v3", "params":{"resolution":"2K", "aspect_ratio":"2:3"}}

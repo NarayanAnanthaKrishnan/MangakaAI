@@ -7,7 +7,7 @@ import type { Action, Asset, Catalog, Character, Job, Kind, Mode, Model, ModelPa
 
 import {BYOK,mageKey,needKey,refreshTrial,trialEligible,trialToken,trialState} from "../lib/mageKey";
 import {DialogAccessibility} from "../components/DialogAccessibility";
-import {TrialBanner} from "../components/TrialBanner";
+import {TrialVerification} from "../components/TrialVerification";
 import {MageKeyManager} from "../components/MageKeyManager";
 import {Showcase} from "../components/Showcase";
 import { ImportPdfModal } from "../components/ImportPdfModal";
@@ -49,7 +49,7 @@ const errorText=(e:unknown)=>e instanceof Error?e.message:"Something went wrong.
 function Stage({job,onStop,sourceUrl}:{job:Job;onStop:()=>void;sourceUrl?:string}){
   const [seconds,setSeconds]=useState(0);
   useEffect(()=>{const tick=()=>setSeconds(Math.max(0,Math.floor((Date.now()-Date.parse(job.created_at))/1000)));tick();const id=setInterval(tick,1000);return()=>clearInterval(id);},[job.created_at]);
-  const message=job.submission_pending?"Saving your creation…":job.status==="queued"?"Getting your creation ready…":job.type==="manga"?"Drawing your manga…":seconds<30?"Reading your panels…":seconds<180?"Animating motion and scenes…":seconds<600?"Bringing the final cut together…":"Taking a little longer than usual…";
+  const message=job.recovery_message|| (job.submission_pending?"Saving your creation…":job.status==="queued"?"Getting your creation ready…":job.type==="manga"?"Drawing your manga…":seconds<30?"Reading your panels…":seconds<180?"Animating motion and scenes…":seconds<600?"Bringing the final cut together…":"Taking a little longer than usual…");
   return <div className={"waiting waiting-"+job.type}>
     <div key={message} className="stage-art">{job.type==="manga"?<MangaLoadingArt/>:<AnimeLoadingArt sourceUrl={sourceUrl}/>}</div>
     <h3 role="status" aria-live="polite" aria-atomic="true">{message}</h3>
@@ -306,6 +306,18 @@ export default function Studio(){
       const j=await post<Job>(path,payload);remove("mangaka-pending");merge([j]);chooseJob(j);void refreshProjectTitle(pid);setTarget(null);setAction("create");setDraft(old=>({...old,prompt:""}));setKind("manga");
     }catch(e){if(submissionRejected(e))remove("mangaka-pending");setError(errorText(e));}finally{busyRef.current=false;setBusy(false);}
   };
+  const animate=()=>{
+    if(busyRef.current||uploading||pageWorking||!manga)return;
+    if(!BYOK||mageKey()){void run("anime","create");return;}
+    setNotice("");
+    const source=manga, pid=projectRef.current, visit=navigation.current;
+    window.dispatchEvent(new CustomEvent("mage-key-required",{detail:{animate:()=>{
+      if(projectRef.current!==pid||navigation.current!==visit)return;
+      const saved=jobsRef.current.find(job=>job.id===source.id);
+      if(!saved||saved.status!=="completed"||saved.expired){setError("This manga is no longer available. Select a completed page to animate.");return;}
+      void run("anime","create");
+    }}}));
+  };
   const recover=async()=>{const p=read<Pending|null>("mangaka-pending",null);if(!p)return;setBusy(true);try{if(p.payload.funding==="trial")p.payload.trial_token=await trialToken();const j=await post<Job>(p.path,p.payload);remove("mangaka-pending");merge([j]);if(projectRef.current===j.project_id)chooseJob(j);void refreshProjectTitle(j.project_id);setError("");}catch(e){if(pendingSubmissionRejected(e,p))remove("mangaka-pending");setError(errorText(e));}finally{setBusy(false);}};
   const upload=async(file:File,direct:boolean)=>{
     if(needKey())return;
@@ -437,13 +449,13 @@ export default function Studio(){
   if(!ready)return <main className="studio-loading" role="status">Loading your studio…</main>;
   return <div className="shell">
     <MangaAtmosphere welcome={!workspace} working={working}/>
-    <DialogAccessibility/><header className="topbar"><button className="brand" onClick={newStory}><span className="brand-mark">漫</span><span>Mangaka<span className="brand-ai"> AI</span></span></button><nav aria-label="Studio navigation"><ThemeControl/><MageKeyManager/><button className="text-button" disabled={!ready||busy||uploading} onClick={()=>setHistory(true)}>My stories {projects.length>0&&<small>{projects.length}</small>}</button><button className="outline" disabled={!ready||busy||uploading} onClick={newStory}>＋ New story</button></nav></header><TrialBanner/>
+    <DialogAccessibility/><header className="topbar"><button className="brand" onClick={newStory}><span className="brand-mark">漫</span><span>Mangaka<span className="brand-ai"> AI</span></span></button><nav aria-label="Studio navigation"><ThemeControl/><MageKeyManager projectId={project?.id??null}/><button className="text-button" disabled={!ready||busy||uploading} onClick={()=>setHistory(true)}>My stories {projects.length>0&&<small>{projects.length}</small>}</button><button className="outline" disabled={!ready||busy||uploading} onClick={newStory}>＋ New story</button></nav></header><TrialVerification/>
     <input className="sr-only" ref={referenceInput} type="file" accept="image/jpeg,image/png" onChange={e=>fileChange(e,false)}/><input className="sr-only" ref={mangaInput} type="file" accept="image/jpeg,image/png,application/pdf,.pdf" onChange={e=>fileChange(e,true)}/>
     {notice&&<div className="toast" role="status">{notice}<button onClick={()=>setNotice("")} aria-label="Dismiss message">×</button></div>}
     <main className={workspace?"workspace":"welcome"}>
       {error&&<div className="error-banner" role="alert">{error}<button aria-label="Dismiss error" onClick={()=>setError("")}>×</button>{read<Pending|null>("mangaka-pending",null)&&<button onClick={()=>void recover()}>Recover submission</button>}</div>}
       {!workspace?<><section className="hero" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const file=e.dataTransfer.files[0];if(file)importFile(file);}}><div className="eyebrow"><span/> MANGA TO ANIME STUDIO <span/></div><h1>Your story,<br/><em>in motion.</em></h1><p>Turn an idea into manga, then bring it to life as anime.</p>{composerBlock}{project&&<div className="welcome-cast">{castStrip}</div>}<div className="chips">{styles.map(([value,name])=><button key={value} aria-pressed={draft.style===value} className={draft.style===value?"chip selected":"chip"} onClick={()=>setDraft(old=>({...old,style:old.style===value?"":value}))}>{name}</button>)}</div><div className="upload-or"><span/>or<span/></div><UploadLimitTooltip><button className="upload-link" disabled={!ready||uploading||busy} onClick={()=>{if(!needKey())mangaInput.current?.click();}}>↑ Upload your own manga</button></UploadLimitTooltip>{uploadError&&<p className="upload-inline-error" role="alert">{uploadError}</p>}<div className="sample-prompts">{examples.map((p,i)=><button key={p} onClick={()=>setDraft(old=>({...old,prompt:p}))}>{["Rainy evening","Forest adventure","Late-night ramen"][i]} ↗</button>)}</div></section>
-      {BYOK&&<Showcase onClone={(id,refine)=>void (async()=>{await openProject(id);if(refine){const data=await api<{generations:Job[]}>("/projects/"+id);const page=data.generations.find(job=>job.type==="manga");if(page)beginAction(page,"refine");}})().catch(e=>setError(errorText(e)))}/>}
+      {BYOK&&<Showcase/>}
       <HowItWorksSection onCtaClick={()=>composer.current?.focus()}/>
       <GenreShowcaseSection onUsePrompt={useGenrePrompt}/>
       <WhyUseSection onAction={useFeature}/>
@@ -453,7 +465,7 @@ export default function Studio(){
       <div className="studio-grid"><aside className="conversation"><h2>Creative conversation</h2><div className="conversation-list">{scoped.length===0&&<p className="muted">Describe your story to begin.</p>}{scoped.map(j=><button key={j.id} className={"conversation-entry "+((j.id===manga?.id||j.id===anime?.id)?"entry-selected":"")} onClick={()=>chooseJob(j)}><span className="entry-kind">{j.type==="manga"?"▤ Manga":"▷ Anime"} · {actionLabels[j.action]}</span><strong>{j.user_prompt|| (j.origin==="uploaded"?"Uploaded manga":"Bring to life")}</strong><span className="entry-status">{j.status.replace("_"," ")}</span></button>)}</div>{manga?.status==="completed"&&!manga.expired&&manga.origin!=="uploaded"&&<button type="button" className="conversation-rewrite" disabled={locked} onClick={()=>beginAction(manga,"edit_prompt")}>Rewrite the story</button>}{target&&action==="refine"&&<div className="chips compact">{(kind==="anime"?["Slower camera","Smoother motion","More dramatic"]:["Add rain","More dramatic","Brighter mood"]).map(p=><button className="chip" key={p} onClick={()=>setDraft(old=>({...old,prompt:p}))}>{p}</button>)}</div>}{composerBlock}{working&&<p className="muted">Your creation is saved. Start another story anytime.</p>}</aside>
       <div className="studio-preview-area">
       {pageSlots.length>1&&<nav className="manga-page-strip" aria-label="Manga pages">{pageSlots.map((slot,i)=><button className="outline" key={slot.id} aria-pressed={slot.versions.some(v=>v.id===manga?.id)} disabled={busy||uploading} onClick={()=>chooseJob(slot.versions[slot.versions.length-1])}>Page {i+1}</button>)}</nav>}
-      <div className="preview-grid"><Preview iterationCost={iterationCost} job={manga} kind="manga" versions={mangaVersions} hasAnime={Boolean(anime)} onSelect={chooseJob} onAction={beginAction} onAnimate={()=>void run("anime","create")} gemEstimate={estimateText("anime")} videoFormat={formatControl("anime")} onStop={j=>void stop(j)} onDownload={j=>void download(j)} onZoom={setZoom} mode={mode} busy={locked} onSaveCharacter={source=>{if(castLoading){setNotice("Your cast is loading. Try again shortly.");return;}setCastEditor({source});}}/><Preview iterationCost={iterationCost} job={anime} kind="anime" onChangeVideo={openVideoEdit} sourceUrl={manga?.status==="completed"&&!manga.expired?manga.output_url||undefined:undefined} versions={animeVersions} onSelect={chooseJob} onAction={beginAction} onAnimate={()=>{}} onStop={j=>void stop(j)} onDownload={j=>void download(j)} onZoom={setZoom} mode={mode} busy={locked}/></div></div></div></>}
+      <div className="preview-grid"><Preview iterationCost={iterationCost} job={manga} kind="manga" versions={mangaVersions} hasAnime={Boolean(anime)} onSelect={chooseJob} onAction={beginAction} onAnimate={animate} gemEstimate={estimateText("anime")} videoFormat={formatControl("anime")} onStop={j=>void stop(j)} onDownload={j=>void download(j)} onZoom={setZoom} mode={mode} busy={locked} onSaveCharacter={source=>{if(castLoading){setNotice("Your cast is loading. Try again shortly.");return;}setCastEditor({source});}}/><Preview iterationCost={iterationCost} job={anime} kind="anime" onChangeVideo={openVideoEdit} sourceUrl={manga?.status==="completed"&&!manga.expired?manga.output_url||undefined:undefined} versions={animeVersions} onSelect={chooseJob} onAction={beginAction} onAnimate={()=>{}} onStop={j=>void stop(j)} onDownload={j=>void download(j)} onZoom={setZoom} mode={mode} busy={locked}/></div></div></div></>}
     </main>
     <footer className="footer">Mangaka AI <span>Made for storytellers.</span><span>Powered by Mage</span></footer>
     {castEditor&&<CharacterDrawer key={castEditor.character?.id||castEditor.source?.id||"new"} ensureProject={ensureProject} editor={castEditor} pages={mangaVersions.filter(j=>j.status==="completed"&&!j.expired&&j.output_url)} onClose={()=>setCastEditor(null)} onSaved={saveCharacter}/>}

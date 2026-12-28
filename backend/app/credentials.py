@@ -7,7 +7,7 @@ funding_source = ContextVar('funding_source', default=None)
 request_key = ContextVar('mage_request_key', default=None)
 
 def require_key():
-    if funding_source.get() == 'trial':
+    if funding_source.get() in {'trial', 'server'}:
         import os
         from .config import MOCK
         key = os.getenv('MAGE_API_KEY') or ('mage_sk_mock_sponsor' if MOCK else None)
@@ -32,6 +32,10 @@ def identifier():
 
 def check_identifier(saved):
     import hmac
+    # Legacy server-funded rows predate credential identifiers. Ownership is
+    # checked before this function; new BYOK rows never receive this exemption.
+    if funding_source.get() == 'server' and not saved:
+        return
     if REQUIRE_USER_API_KEY and (not saved or not hmac.compare_digest(saved, identifier())):
         raise HTTPException(409, {'code': 'mage_key_mismatch', 'message': 'Reconnect the original Mage key to resume this creation.'})
 

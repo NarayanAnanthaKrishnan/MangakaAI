@@ -95,7 +95,7 @@ def anime_prompt(instruction, uploaded=False, editing=False, language=None):
 LEGACY_AUDIO_CUE = "\nInclude natural ambient sound effects and subtle cinematic audio matching the scene, with no narration."
 
 
-AUDIO_CUE = "\nUse dialogue in the pinned story language and natural ambient sound effects only. Avoid unrelated voices or narration."
+AUDIO_CUE = "\nUse dialogue in the pinned story language only where called for by the story, with natural ambient sound effects. Avoid unrelated voices or narration."
 
 
 def without_audio_cue(prompt):
@@ -103,4 +103,5 @@ def without_audio_cue(prompt):
 
 
 def with_audio_cue(prompt, enabled):
-    return without_audio_cue(prompt) + (AUDIO_CUE if enabled else "")
+    cue = "\nInclude natural ambient sound effects only. No spoken dialogue or narration." if re.search(r"\bno dialogue\b", prompt, re.IGNORECASE) else AUDIO_CUE
+    return without_audio_cue(prompt) + (cue if enabled else "")

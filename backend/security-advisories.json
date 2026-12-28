@@ -1,0 +1,13 @@
+{
+  "reviewed_on": "2026-12-27",
+  "exceptions": [
+    {
+      "id": "CVE-2026-137940",
+      "package": "pillow",
+      "version": "13.0.0",
+      "fix_available": false,
+      "reason": "The advisory affects ImageMath integer division/modulo. The application never imports ImageMath or evaluates image expressions. Upload validation restricts Image.open to the declared PNG or JPEG decoder; TIFF input is not accepted.",
+      "review_again_when": "Pillow is upgraded or image-processing APIs/input formats change. Remove the exception when a patched release becomes available."
+    }
+  ]
+}

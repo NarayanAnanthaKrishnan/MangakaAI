@@ -28,7 +28,7 @@ from app.config import (MOCK, AUTO, SECRET, SHOW_GEM_BALANCE, MAX_CONCURRENT_JOB
                         MAX_UPLOAD_SIGNS_PER_SESSION_PER_MINUTE, MAX_UPLOAD_SIGNS_GLOBAL_PER_MINUTE)
 from app.db import Session, Project, Asset, Character, Generation, AdmissionLock, UploadSignEvent, initialize_local, now, uid
 from app.catalog import catalog
-from app.model_router import route, resolve_model
+from app.model_router import route, resolve_model, auto_settings
 from app.prompts import manga_prompt, anime_prompt, with_audio_cue, without_audio_cue, story_language, LANGUAGE_PIN
 
 MEDIA = Path(__file__).parent / "media"
@@ -128,6 +128,7 @@ def public_job(job):
     data["expired"] = expired(job.expires_at)
     data["billing_pending"] = job.funding_source == "trial" and job.status in TERMINAL and not job.trial_settled
     data["submission_pending"] = job.status == "queued" and not job.mage_request_id
+    data["recovery_message"] = "This older trial video was never confirmed. It will not be resubmitted; its funding reservation remains protected." if data["submission_pending"] and job.funding_source == "trial" and job.type == "anime" else None
     return data
 
 
@@ -211,7 +212,7 @@ def models():
          "durations":m["options"].get("duration", []), "resolutions":m["options"].get("resolution", []),
          "aspect_ratios":m["options"].get("aspect_ratio", []),
          "defaults":{k:v for k,v in m["defaults"].items() if k in {"duration","resolution","aspect_ratio"}}}
-        for m in snapshot], "auto": AUTO, "custom_available": bool(snapshot)}
+        for m in snapshot], "auto": {**AUTO, "manga": auto_settings("manga")}, "custom_available": bool(snapshot)}
 
 
 @app.get("/api/trial")
@@ -864,8 +865,11 @@ def demo_balance():
 
 
 def reserve(db, owner=None):
-    # Keep admission closed until an accepted paid submission reports its charge.
-    if not MOCK and db.scalar(select(func.count()).select_from(Generation).where(
+    identity = identifier() if REQUIRE_USER_API_KEY else None
+    principal = or_(Project.owner == owner, Generation.credential_id == identity) if identity else Project.owner == owner
+    # An uncertain submission must not block unrelated visitor credentials.
+    if not MOCK and owner and db.scalar(select(func.count()).select_from(Generation).join(Project).where(
+        principal,
         Generation.origin == "generated", Generation.status.in_(["queued", "in_progress"]),
         (Generation.mage_request_id.is_(None) | (Generation.gems_charged <= 0)),
     )):
@@ -873,7 +877,7 @@ def reserve(db, owner=None):
     active_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
     active = select(func.count()).select_from(Generation).where(
         Generation.origin == "generated", Generation.status.in_(["queued", "in_progress"]),
-        or_(Generation.created_at >= active_cutoff, Generation.updated_at >= active_cutoff))
+        or_(Generation.mage_request_id.is_(None), Generation.created_at >= active_cutoff, Generation.updated_at >= active_cutoff))
     if db.scalar(active) >= MAX_CONCURRENT_JOBS_GLOBAL:
         raise HTTPException(429, "Too many creations are running. Try again when one finishes.")
     if owner:
@@ -1032,7 +1036,21 @@ def prepare(db, data, kind, owner):
         image = source.output_url
         video = original_parent.output_url if original_parent else None
         if data.action == "refine" and parent:
-            instruction_for_model = LANGUAGE_PIN.sub("", without_audio_cue(without_cast_prompt(parent))) + "\nAdditional direction: " + instruction
+            directions = [instruction]
+            ancestor = parent
+            seen = set()
+            while ancestor and ancestor.type == "anime" and ancestor.id not in seen:
+                seen.add(ancestor.id)
+                if ancestor.action != "regenerate" and ancestor.user_prompt:
+                    directions.insert(0, ancestor.user_prompt)
+                if ancestor.action == "edit_prompt":
+                    basis = ancestor
+                    while basis.action in {"regenerate", "edit_prompt"} and basis.parent_id:
+                        basis = db.get(Generation, basis.parent_id)
+                    ancestor = db.get(Generation, basis.parent_id) if basis.action == "refine" and basis.parent_id else None
+                else:
+                    ancestor = db.get(Generation, ancestor.parent_id) if ancestor.parent_id else None
+            instruction_for_model = "\nAdditional direction: ".join(directions)
         else:
             instruction_for_model = instruction
         prompt = anime_prompt(instruction_for_model, source.origin == "uploaded", language=language)
@@ -1094,6 +1112,8 @@ def submit(job_id):
         check_identifier(job.credential_id)
         if job.mage_request_id or job.status in TERMINAL:
             return public_job(job)
+        if job.funding_source == "trial" and job.type == "anime":
+            raise HTTPException(409, "This old trial video was not confirmed. No new free video will be submitted; its reservation remains protected.")
         if MOCK:
             result = {"request_id": job.id, "status": "queued", "billing": {"gems_charged": 0}}
         else:
@@ -1131,6 +1151,10 @@ def create_generation(data, request, kind):
     require_key()
     owner = request.state.owner
     if data.funding == "trial":
+        if kind != "manga":
+            raise HTTPException(401, "Connect your Mage key to generate videos.")
+        if request_key.get():
+            raise HTTPException(400, "Use your connected Mage key for new creations.")
         if data.action != "create" or data.selection_mode != "auto" or data.model_params or data.architecture or data.model_id:
             raise HTTPException(401,"Connect your Mage key for custom settings or additional changes.")
         with Session() as db:
@@ -1139,6 +1163,10 @@ def create_generation(data, request, kind):
     payload = data.model_dump(mode="json")
     payload.pop("trial_token", None)
     key = hashlib.sha256(f"{owner}:{data.idempotency_key}".encode()).hexdigest()
+    prepared = None
+    with Session.begin() as preparation_db:
+        if not preparation_db.scalar(select(Generation.id).where(Generation.idempotency_key == key)):
+            prepared = prepare(preparation_db, data, kind, owner)
     with Session.begin() as db:
         # Lock before lookup so concurrent identical submissions share the same durable row.
         db.execute(update(AdmissionLock).where(AdmissionLock.id == 1).values(counter=AdmissionLock.counter+1))
@@ -1154,7 +1182,15 @@ def create_generation(data, request, kind):
         else:
             reservation = trial.reserve(db, request, data, kind) if data.funding == "trial" else 0
             reserve(db, owner)
-            instruction, architecture, model_id, config, ref, source, mode, cast = prepare(db, data, kind, owner)
+            instruction, architecture, model_id, config, ref, source, mode, cast = prepared
+            owned_project(db, owner, data.project_id)
+            if source:
+                completed(db.get(Generation, source.id), data.project_id, "manga")
+            if data.action in {"create", "refine"}:
+                for member in cast["members"]:
+                    current = owned_character(db, owner, member["id"])
+                    if (current.name, current.description, current.asset_id) != (member["name"], member["description"], member.get("asset_id")):
+                        raise HTTPException(409, "Your cast changed. Please try again.")
             if kind == "manga":
                 assign_draft_title(db, owned_project(db, owner, data.project_id), instruction)
             job = Generation(funding_source="trial" if data.funding=="trial" else "byok" if REQUIRE_USER_API_KEY else "server", trial_reserve=reservation, credential_id=identifier(), project_id=data.project_id, parent_id=data.parent_id, source_manga_id=source.id if source else None,

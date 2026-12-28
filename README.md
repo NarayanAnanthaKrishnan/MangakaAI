@@ -70,7 +70,7 @@ Open http://localhost:3000 and check `/api/health`. The direct backend health ro
 
 Keep both `REQUIRE_USER_API_KEY=false` and `NEXT_PUBLIC_REQUIRE_USER_API_KEY=false` for existing server-funded behavior. Set both to `true` for visitor-funded generation; the server Mage key is optional in pure BYOK mode. The frontend flag belongs in the frontend build environment, not only the root backend `.env`.
 
-To offer one free manga and one initial animation before requesting the visitor's key, also set:
+To offer one free manga image before requesting the visitor's key, also set:
 
 ```dotenv
 SPONSORED_TRIAL_ENABLED=true
@@ -85,9 +85,9 @@ SHOWCASE_PUBLIC_ORIGIN=https://<deployment hostname>
 
 Missing Turnstile configuration disables new production trials. Trial verification is checked on the server before sponsored uploads or generations. Five verification attempts per session/IP per minute and 120 globally per minute are allowed; failed attempts count. Three trial activations per IP bucket per rolling 24 hours are allowed by default. No accounts are required, so this is a browser-session allowance, not a guaranteed one-person entitlement.
 
-Trial manga uses Nano Banana 3 at 2K, 2:3; trial video and hybrid Auto use Melon Pro at 720p, five seconds, 16:9 with audio. Trial settings are fixed. Custom settings, additional pages, refinements, and regeneration require a visitor key. Connecting a key funds new requests with that key; existing sponsored jobs retain their original funding source.
+Trial manga uses Nano Banana 3 at 2K, 2:3. No video generation is included in the trial. Videos, additional manga, Custom settings, refinements, and regeneration require a visitor Mage key. Paid Auto defaults are not changed by enabling trials. Connecting a key funds new requests with that key; existing sponsored jobs retain their original funding source.
 
-The 150,000-Gem cap has no automatic reset. Admission reserves 250 Gems per manga and 2,250 per video, reconciles exact billing, and retains unknown charges. Unexpected charges above a reservation pause new trials. This is an admission safeguard, not a guaranteed provider-billing ceiling. Keep Mage automatic top-up disabled.
+The 150,000-Gem cap has no automatic reset. New trial admission reserves 250 Gems for the single manga image, with a 250-Gem session allowance. Historical trial video charges and uncertain reservations remain in shared accounting. Trial accounting reconciles exact billing, and retains unknown charges. Unexpected charges above a reservation pause new trials. This is an admission safeguard, not a guaranteed provider-billing ceiling. Keep Mage automatic top-up disabled.
 
 Keys use sessionStorage by default; Remember opts into localStorage, and Disconnect clears both. Stories remain in the existing anonymous-session database. The keyless sample uses bundled media and supports playback and PDF export without generation. SHOWCASE_PUBLIC_ORIGIN must serve those assets over HTTPS for cloned samples used in live generation.
 
@@ -143,3 +143,5 @@ For route contracts, data lineage, model compatibility, and implementation guida
 My Stories refreshes when opened and offers Retry for connection errors. Stories belong to the signed anonymous browser session, not to the connected Mage key. Keep the same hostname and browser profile, preserve the session cookie, and keep `SESSION_SECRET` stable across restarts. `localhost` and `127.0.0.1` have separate cookies.
 
 If the library is unexpectedly empty, confirm that the backend still uses the database where those stories were created. The manual trial and Playwright SQLite databases are separate from live data; switching `DATABASE_URL` does not migrate earlier projects. Preserve the original database and session configuration when investigating. An expired image does not delete its story, and reconnecting a key does not recover a different anonymous session.
+
+New trial videos are rejected server-side. Existing submitted trial videos retain their original funding for polling/cancellation; unconfirmed video submissions are not replayed. A connected key funds new work. Confirmed zero-charge/refunded manga failures retain the existing maximum of three deliberate attempts; unknown billing remains reserved. No new migration beyond existing head `0008_trial_verification_attempts` is required for this change.

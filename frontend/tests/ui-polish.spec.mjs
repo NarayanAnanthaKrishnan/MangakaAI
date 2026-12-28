@@ -8,7 +8,7 @@ test("verification iframe supports keyboard entry, exit and delayed insertion",a
   window.turnstile={render(element){window.mountVerification=()=>{const frame=document.createElement("iframe");frame.title="Mock verification widget";frame.src="https://verification.invalid/widget";element.append(frame);};return "mock";},remove(){}};
  });
  await page.goto("/");
- await expect(page.getByText("Your first story, on us")).toBeVisible();
+ await expect(page.getByText("Your first story, on us")).toHaveCount(0);
  const trigger=page.getByRole("button",{name:"My stories"});
  await trigger.focus();
  const overflow=await page.evaluate(()=>document.body.style.overflow);
@@ -74,13 +74,11 @@ test("key drawer remains usable on mobile in both themes",async({page})=>{
  await expect(dialog).toHaveCount(0);
  }
 });
-test("trial cards describe each server status",async({page})=>{
- test.skip(process.env.NEXT_PUBLIC_REQUIRE_USER_API_KEY!=="true");
- let status="available";
- await page.route("**/api/trial",route=>route.fulfill({json:{enabled:true,challenge_required:false,site_key:"",available:{manga:status==="available",anime:false},states:{manga:status,anime:"used"}}}));
- for(const [value,label] of [["available","Available"],["running","In progress"],["used","Used"],["unavailable","Temporarily unavailable"]]){
- status=value;
- await page.goto("/");
- await expect(page.locator(".trial-item").filter({hasText:"Free manga"}).getByText(label,{exact:true})).toBeVisible();
+test("offer banner is absent in both themes and viewport sizes",async({page})=>{
+ for(const width of [360,1280])for(const colorScheme of ["light","dark"]){
+  await page.setViewportSize({width,height:900});await page.emulateMedia({colorScheme});await page.goto("/");
+  await expect(page.getByRole("heading",{name:"Your story, in motion."})).toBeVisible();
+  await expect(page.locator(".trial-panel")).toHaveCount(0);
+  await expect(page.getByText("Your first story, on us")).toHaveCount(0);
  }
 });

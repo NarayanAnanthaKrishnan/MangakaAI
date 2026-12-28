@@ -7,7 +7,7 @@ export type Mode = "auto" | "custom";
 export type Action = "create" | "refine" | "edit_prompt" | "regenerate" | "reanimate";
 export type Job = {
   pdf_import_id?:string|null;pdf_page_number?:number|null;
-  funding_source?:string;billing_pending?:boolean;
+  recovery_message?:string|null;funding_source?:string;billing_pending?:boolean;
   id: string; project_id: string; parent_id: string | null; source_manga_id: string | null;
   reference_asset_id: string | null; type: Kind; origin: string; action: Action;
   user_prompt: string; selection_mode: Mode; model_id: string | null; architecture: string | null;
