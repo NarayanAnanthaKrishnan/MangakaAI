@@ -55,8 +55,8 @@ export const whyUseFeatures: FeatureRowItem[] = [
     body: "Whether you generated your manga here or uploaded your own artwork, turn the full page into a cinematic anime clip—then preview them side by side and download both PNG and MP4.",
     ctaLabel: "Upload Your Manga",
     badge: "Manga → Anime",
-    imageUrl: "/examples/finished-manga.jpg",
-    videoUrl: "/examples/finished-anime.mp4",
+    imageUrl: "/examples/midnight-train-manga.jpg",
+    videoUrl: "/examples/midnight-train-anime.mp4",
   },
 ];
 
@@ -118,7 +118,7 @@ function FeatureVisual({ feature }: { feature: FeatureRowItem }) {
               <div className="feature-mini-card flex h-full min-h-0 flex-col rounded-lg border p-1.5 shadow-md sm:p-3"><div className="min-h-0 flex-1"><MangaSample imageUrl={feature.imageUrl} /></div><span className="mt-2 text-center text-[10px] font-semibold sm:text-xs">Manga</span></div>
               <div className="feature-mini-card rounded-lg border p-2.5 shadow-md sm:p-3">
                 <div className="feature-film relative aspect-video overflow-hidden rounded-md border border-[var(--line-strong)]">
-                  {feature.videoUrl ? <video src={feature.videoUrl} poster={feature.imageUrl} controls playsInline preload="none" aria-label="Finished five-second anime example" className="h-full w-full object-contain" /> : <MangaSample imageUrl={feature.imageUrl} crop />}
+                  {feature.videoUrl ? <video src={feature.videoUrl} poster={feature.imageUrl} controls playsInline preload="none" aria-label="Midnight Train anime preview" className="h-full w-full object-contain" /> : <MangaSample imageUrl={feature.imageUrl} crop />}
                 </div>
                 <div className="mt-2 flex items-center justify-end gap-2"><span className="text-[10px] font-semibold sm:text-xs">MP4</span></div>
               </div>

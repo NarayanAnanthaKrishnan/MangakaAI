@@ -166,6 +166,14 @@ def test_byok_missing_key_and_public_showcase(client, byok):
     response = client.get("/api/showcase")
     assert response.status_code == 200
     assert "session_id" not in response.text and "owner" not in response.text
+    sample = response.json()["stories"][0]
+    assert sample["project"]["title"] == "Midnight Train"
+    manga, anime = sample["generations"]
+    assert anime["source_manga_id"] == manga["id"]
+    assert anime["model_id"] == "muse-video-2.0"
+    assert anime["model_params_json"]["duration"] == "12"
+    assert manga["output_url"] == "/examples/midnight-train-manga.jpg"
+    assert anime["output_url"] == "/examples/midnight-train-anime.mp4"
 
 
 def test_byok_isolation_and_no_key_persistence(client, byok, monkeypatch, caplog):
@@ -209,14 +217,22 @@ def test_byok_exception_sanitized(client, byok, monkeypatch, caplog):
 
 
 def test_showcase_clone_idempotent(client, byok):
+    import main
     headers = {"X-Mage-Api-Key": "mage_sk_clone_test"}
     payload = {"idempotency_key": "sample-clone-unique"}
-    first = client.post("/api/showcase/sample-rooftop/clone", json=payload, headers=headers)
+    first = client.post("/api/showcase/sample-midnight-train/clone", json=payload, headers=headers)
     assert first.status_code == 200, first.text
-    second = client.post("/api/showcase/sample-rooftop/clone", json=payload, headers=headers)
+    second = client.post("/api/showcase/sample-midnight-train/clone", json=payload, headers=headers)
     assert second.json()["id"] == first.json()["id"]
     story = client.get("/api/projects/"+first.json()["id"]).json()
     assert len(story["generations"]) == 2
+    assert first.json()["title"] == "Midnight Train"
+    manga = next(row for row in story["generations"] if row["type"] == "manga")
+    anime = next(row for row in story["generations"] if row["type"] == "anime")
+    assert anime["source_manga_id"] == manga["id"]
+    assert anime["model_id"] == "muse-video-2.0"
+    assert main.media_url(manga["output_url"]) == manga["output_url"]
+    assert main.media_url(anime["output_url"]) == anime["output_url"]
     assert all(row["gems_charged"] == 0 for row in story["generations"])
     assert "credential_id" not in str(story)
 
@@ -1305,6 +1321,62 @@ def test_benchmark_catalog_auto_format_and_custom_quality(client):
             assert db.get(Generation,response.json()["id"]).submitted_config["resolution"] == resolution
     assert client.post("/api/generations/anime",json={**custom,"model_params":{"resolution":"4K"}}).status_code == 422
     assert client.post("/api/generations/anime",json={**custom,"architecture":"seedance","model_id":"seedance-2.5"}).status_code == 422
+
+def test_story_driven_prompt_contracts():
+    from app.prompts import manga_prompt, anime_prompt, with_audio_cue, without_audio_cue, AUDIO_CUE, NO_DIALOGUE_CUE, PREVIOUS_AUDIO_CUE, PREVIOUS_NO_DIALOGUE_CUE
+
+    page = manga_prompt("A courier catches a falling parcel. Read right to left.")
+    assert "exactly four panels" in page and "an equal grid is optional" in page
+    assert "2x2" not in page and "unless the story explicitly requests another reading direction" in page
+    assert "Read right to left" in page and "one focal action" in page
+    assert "close-ups" in page and "coherent settings" in page and "silent panels" in page
+    cozy = manga_prompt("A quiet cafe", "cozy")
+    assert "warm pastel" in cozy and "rich palette" not in cozy
+    assert "vivid contrasting" in manga_prompt("A chase", "shonen")
+    assert "muted" in manga_prompt("A mystery", "seinen")
+    for style in (None, "shonen", "cozy", "seinen", "classic"):
+        mono = manga_prompt("Draw in monochrome", style)
+        assert "full-color" not in mono and "pastel" not in mono and "vivid" not in mono
+    for uploaded in (False, True):
+        edit = manga_prompt("Use a close-up in the final panel", refine=True, uploaded=uploaded, language="Japanese")
+        assert "original panel layout" in edit and "when explicitly requested" in edit
+        assert "exactly four" not in edit and "2x2" not in edit
+        assert edit.endswith("Story language: Japanese.")
+        clip = anime_prompt("No dialogue", uploaded=uploaded, language="Japanese")
+        assert "intended reading order" in clip and "do not assume equal quadrants" in clip
+        assert "including monochrome" in clip and "motivated cuts" in clip
+        assert "depicted actions" in clip and "printed speech balloons" in clip
+        assert "continuous" not in clip
+        silent = with_audio_cue(clip, True)
+        assert silent.endswith(NO_DIALOGUE_CUE) and AUDIO_CUE not in silent
+        assert with_audio_cue(silent, True) == silent
+        assert with_audio_cue(silent, False) == clip
+    edit = anime_prompt("Closer framing", editing=True)
+    assert "only when requested" in edit and "shot sequence" in edit
+    assert "motivated cuts" not in edit
+    for cue in (AUDIO_CUE, NO_DIALOGUE_CUE, PREVIOUS_AUDIO_CUE, PREVIOUS_NO_DIALOGUE_CUE):
+        assert without_audio_cue("Story" + cue) == "Story"
+        assert with_audio_cue("Story" + cue, True) == "Story" + AUDIO_CUE
+
+
+def test_historical_prompt_replay_after_template_change(client):
+    pid = new_project(client)
+    manga = finish(client, client.post("/api/generations/manga", json={"project_id": pid, "user_prompt": "A quiet cafe"}).json())
+    legacy_prompt = "Create exactly four panels in a 2x2 layout. Story language: English."
+    with Session.begin() as db:
+        saved = db.get(Generation, manga["id"])
+        saved.model_prompt = legacy_prompt
+        saved.submitted_config = {**saved.submitted_config, "prompt": legacy_prompt}
+        original_config = dict(saved.submitted_config)
+    replay = client.post("/api/generations/manga", json={"project_id": pid, "parent_id": manga["id"], "action": "regenerate"})
+    assert replay.status_code == 202
+    assert replay.json()["model_prompt"] == legacy_prompt
+    with Session() as db:
+        assert db.get(Generation, replay.json()["id"]).submitted_config == original_config
+    edited = client.post("/api/generations/manga", json={"project_id": pid, "parent_id": manga["id"], "action": "edit_prompt", "user_prompt": "An exciting cafe"})
+    assert edited.status_code == 202
+    assert "an equal grid is optional" in edited.json()["model_prompt"]
+
 
 def test_polished_catalog_and_prompts(client):
     from app.prompts import manga_prompt, anime_prompt, with_audio_cue, LEGACY_AUDIO_CUE

@@ -138,7 +138,9 @@ def expired(value):
 
 def media_url(url):
     origin = os.getenv("SHOWCASE_PUBLIC_ORIGIN", "").rstrip("/")
-    if origin.startswith("https://") and url in {origin+"/examples/finished-manga.jpg", origin+"/examples/finished-anime.mp4"}:
+    sample_paths = ("finished-manga.jpg", "finished-anime.mp4",
+                    "midnight-train-manga.jpg", "midnight-train-anime.mp4")
+    if origin.startswith("https://") and url in {origin+"/examples/"+name for name in sample_paths}:
         return url
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname or not (
@@ -790,7 +792,7 @@ class CloneInput(BaseModel):
 @app.post("/api/showcase/{sample_id}/clone")
 def clone_showcase(sample_id: str, data: CloneInput, request: Request):
     upload_funding(request)
-    if sample_id != "sample-rooftop":
+    if sample_id not in {"sample-midnight-train", "sample-rooftop"}:
         raise HTTPException(404, "Sample not found.")
     origin = os.getenv("SHOWCASE_PUBLIC_ORIGIN", "").rstrip("/")
     if not origin.startswith("https://") and not MOCK:
@@ -809,9 +811,9 @@ def clone_showcase(sample_id: str, data: CloneInput, request: Request):
             for row in sample["generations"]:
                 config = dict(SAVED_CONFIG[row["type"]])
                 if row["type"] == "anime":
-                    config["image"] = origin+"/examples/finished-manga.jpg"
+                    config["image"] = origin+sample["generations"][0]["output_url"]
                 job = Generation(project_id=project.id, type=row["type"], origin="showcase", action="create",
-                                 user_prompt=row["user_prompt"], status="completed", selection_mode="auto",
+                                 user_prompt=row["user_prompt"], status="completed", selection_mode=row["selection_mode"],
                                  architecture=row["architecture"], model_id=row["model_id"],
                                  model_prompt=config["prompt"], submitted_config=config,
                                  model_params_json={k:v for k,v in config.items() if k in {"resolution","aspect_ratio","duration","generate_audio","audio"}},

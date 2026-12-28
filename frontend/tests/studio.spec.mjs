@@ -64,7 +64,26 @@ async function openStudio(page) {
 
 test("the finished showcase plays its bundled anime", async ({page}) => {
   await openStudio(page);
-  const video=page.getByLabel("Finished five-second anime example");
+  await page.getByRole("button", {name:"Explore sample story"}).click();
+  const sample=page.getByRole("region", {name:"Midnight Train"});
+  const manga=sample.getByRole("img");
+  await expect.poll(()=>manga.evaluate(element=>element.naturalWidth)).toBeGreaterThan(0);
+  const animation=sample.getByLabel("Midnight Train sample animation");
+  await animation.evaluate(element=>{element.muted=true;return element.play();});
+  await expect.poll(()=>animation.evaluate(element=>element.currentTime)).toBeGreaterThan(0);
+  expect(await animation.evaluate(element=>element.duration)).toBeGreaterThan(11);
+  await animation.evaluate(element=>element.pause());
+  for(const width of [1280,390]){
+    await page.setViewportSize({width,height:900});
+    await sample.scrollIntoViewIfNeeded();
+    const bounds=await sample.locator(".story-showcase-media").evaluate(element=>Array.from(element.children).map(child=>{const r=child.getBoundingClientRect();return {x:r.x,y:r.y};}));
+    expect(width===1280?bounds[0].x<bounds[1].x:bounds[0].y<bounds[1].y).toBe(true);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width);
+    await page.screenshot({path:`../testing/midnight-train-${width}.png`});
+  }
+  await sample.getByRole("button",{name:"Close sample"}).click();
+  await expect(animation).toHaveCount(0);
+  const video=page.getByLabel("Midnight Train anime preview");
   await expect(video).toBeVisible();
   await video.evaluate(element=>{element.muted=true;return element.play();});
   await expect.poll(()=>video.evaluate(element=>element.currentTime)).toBeGreaterThan(0);

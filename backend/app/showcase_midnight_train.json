@@ -1,0 +1,29 @@
+{
+  "manga": {
+    "user_prompt": "At midnight on an abandoned stone train station floating in swirling lavender mist and hung with warm glowing paper lanterns, a vintage sign overhead reads \"TRACK 9 — LAST DEPARTURE.\" Sora skids across the slick platform tiles in a burst of sparks, sprinting toward an ornate iron steam train whose doors are hissing shut with a loud \"PSSSHH!\" She raises her glowing glass hourglass lantern packed with floating electric-blue fireflies, grinning with fierce focus as Kip—her tiny brass-and-fur clockwork fox wearing a teal scarf—clings to her shoulder and scrambles forward shouting: \"Wait for us!\"",
+    "model_prompt": "Create an original manga page containing exactly four panels in a 2x2 layout with clean white gutters. Maintain consistent character design, clothing, and linework. Story: At midnight on an abandoned stone train station floating in swirling lavender mist and hung with warm glowing paper lanterns, a vintage sign overhead reads \"TRACK 9 — LAST DEPARTURE.\" Sora skids across the slick platform tiles in a burst of sparks, sprinting toward an ornate iron steam train whose doors are hissing shut with a loud \"PSSSHH!\" She raises her glowing glass hourglass lantern packed with floating electric-blue fireflies, grinning with fierce focus as Kip—her tiny brass-and-fur clockwork fox wearing a teal scarf—clings to her shoulder and scrambles forward shouting: \"Wait for us!\". Use full-color anime cel shading, atmospheric lighting and a rich palette. Write all speech bubbles, captions, signs and sound effects in clean, legible English.\nStory language: English.",
+    "architecture": "nano_banana_v2",
+    "model_id": "nano-banana-v3",
+    "created_at": "2026-12-28T00:32:35.252375+00:00",
+    "config": {
+      "prompt": "Create an original manga page containing exactly four panels in a 2x2 layout with clean white gutters. Maintain consistent character design, clothing, and linework. Story: At midnight on an abandoned stone train station floating in swirling lavender mist and hung with warm glowing paper lanterns, a vintage sign overhead reads \"TRACK 9 — LAST DEPARTURE.\" Sora skids across the slick platform tiles in a burst of sparks, sprinting toward an ornate iron steam train whose doors are hissing shut with a loud \"PSSSHH!\" She raises her glowing glass hourglass lantern packed with floating electric-blue fireflies, grinning with fierce focus as Kip—her tiny brass-and-fur clockwork fox wearing a teal scarf—clings to her shoulder and scrambles forward shouting: \"Wait for us!\". Use full-color anime cel shading, atmospheric lighting and a rich palette. Write all speech bubbles, captions, signs and sound effects in clean, legible English.\nStory language: English.",
+      "model_id": "nano-banana-v3",
+      "aspect_ratio": "2:3",
+      "resolution": "2K"
+    }
+  },
+  "anime": {
+    "user_prompt": "Videos, okay, but the direction of the train or the direction of the girl who is running changes completely so adjust that. Keep it in the same direction. Don't change it.",
+    "model_prompt": "Adapt the supplied 4-panel manga page into a continuous cinematic 2D anime sequence. Follow the panels in narrative order. Maintain consistent character design and mood. Natural motion, smooth camera work. Do NOT show panel borders or white gutters. Write all on-screen text in the pinned story language. Direction: Videos, okay, but the direction of the train or the direction of the girl who is running changes completely so adjust that. Keep it in the same direction. Don't change it.\nStory language: English.",
+    "architecture": "muse_video",
+    "model_id": "muse-video-2.0",
+    "created_at": "2026-12-28T00:42:03.127415+00:00",
+    "config": {
+      "prompt": "Adapt the supplied 4-panel manga page into a continuous cinematic 2D anime sequence. Follow the panels in narrative order. Maintain consistent character design and mood. Natural motion, smooth camera work. Do NOT show panel borders or white gutters. Write all on-screen text in the pinned story language. Direction: Videos, okay, but the direction of the train or the direction of the girl who is running changes completely so adjust that. Keep it in the same direction. Don't change it.\nStory language: English.",
+      "model_id": "muse-video-2.0",
+      "duration": "12",
+      "resolution": "720p",
+      "aspect_ratio": "16:9"
+    }
+  }
+}

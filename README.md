@@ -116,6 +116,22 @@ Run browser modes separately: default `npx playwright test studio.spec.mjs pdf-i
 
 ## Tests
 
+### Prompt quality comparisons
+
+New manga prompts keep four panels but let the story determine panel sizes, arrangement and viewpoints. Anime prompts animate the full page in reading order with character action, restrained camera movement and motivated cuts. Refinements preserve unrelated details; historical regeneration keeps its saved prompt.
+
+For a visual comparison, use existing outputs or separately authorize paid runs. Compare the pre-change template with the current template using identical story text, Cast, references, model, aspect ratio, resolution, duration and audio settings. Keep the submitted prompts and settings with each result; historical Regenerate intentionally does not apply a new template. Compare multiple takes when available rather than treating one output as conclusive.
+
+| Case | Example input | Look for |
+| --- | --- | --- |
+| Action | A courier leaps a flooded alley, loses a parcel, then catches it on the far ledge. | Clear movement direction, readable action, useful changes in framing |
+| Conversation | Two siblings at a cafe admit that each secretly bought the same farewell gift. | Expressions, reaction shots, concise readable balloons |
+| Quiet atmosphere | A lighthouse keeper notices the first returning bird after a long winter. | Restrained pacing, setting detail, purposeful silent panels |
+| Reveal | A child follows glowing footprints and discovers their missing toy repairing the moon. | Clear setup and reveal, panel emphasis, coherent story order |
+| Uploaded monochrome page | An existing owned page with unequal panel sizes | Layout preserved on refinement, source ink and monochrome preserved in video |
+
+Score layout readability, framing variety, story clarity, character consistency and lettering from 1 (poor) to 5 (strong). For anime, also score motion, narrative continuity, pacing and audio relevance. Record cost and latency when known. Mock tests verify instructions and workflow contracts, not these visual scores.
+
 Backend tests use mock mode and an isolated SQLite database; never point them at production PostgreSQL. The Playwright configuration starts separate mock backend and frontend servers and uses its own build directory.
 
 ```powershell

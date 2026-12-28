@@ -189,3 +189,22 @@ nav small{color:var(--red);font-size:11px}
 
 .overlay.animation-key-overlay{align-items:center;justify-content:center;padding:16px}
 .animation-key-overlay .animation-key-drawer{height:auto;min-height:0;max-height:calc(100dvh - 32px);border:1px solid var(--line);border-top:3px solid var(--red);border-radius:18px;gap:18px;background-color:var(--paper);background-image:linear-gradient(150deg,var(--accent-soft),var(--paper) 35%);animation:fade .15s ease-out}
+
+/* Public story example */
+.story-showcase{max-width:1050px;margin:0 auto 48px;padding:32px;border:1px solid var(--line);border-radius:20px;background:var(--surface-raised);box-shadow:var(--shadow)}
+.story-showcase-header{display:flex;align-items:center;justify-content:space-between;gap:28px}
+.story-showcase-header h2{margin:10px 0;font-size:clamp(28px,4vw,42px);line-height:1.12;letter-spacing:-.04em}
+.story-showcase-header p{max-width:570px;margin:0;color:var(--muted);font-size:14px;line-height:1.7}
+.story-showcase-header button{flex-shrink:0}
+.story-showcase-media{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);align-items:start;gap:28px;margin-top:28px;padding-top:24px;border-top:1px solid var(--line)}
+.story-showcase-media figure{min-width:0;margin:0}
+.story-showcase-media figcaption{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;font-size:14px}
+.story-showcase-media figcaption span{font-size:12px;color:var(--muted)}
+.story-showcase-media img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:10px}
+.story-showcase-media video{display:block;width:100%;aspect-ratio:16/9;background:var(--cinema);border:1px solid var(--line);border-radius:10px}
+.story-showcase-cast{margin-top:24px;padding:20px;background:var(--surface-soft);border:1px solid var(--line);border-radius:12px}
+.story-showcase-cast h3{margin:0 0 16px;font-size:16px}
+.story-showcase-cast p{display:grid;gap:4px;margin:14px 0 0;font-size:13px;line-height:1.6}
+.story-showcase-cast p span{color:var(--muted)}
+.story-media-note{margin:12px 0 0;color:var(--muted);font-size:12px;line-height:1.6}
+@media(max-width:700px){.story-showcase{padding:22px 18px;margin-bottom:32px;border-radius:16px}.story-showcase-header{align-items:flex-start;flex-direction:column;gap:18px}.story-showcase-media{grid-template-columns:minmax(0,1fr);gap:24px}.story-showcase-media>figure{width:100%;max-width:420px;justify-self:center}}

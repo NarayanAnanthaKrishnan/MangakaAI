@@ -6,14 +6,14 @@ test("sample stays read-only without consuming an unused manga trial",async({pag
  await page.goto("/");
  await expect(page.locator(".trial-panel")).toHaveCount(0);
  await page.getByRole("button",{name:"Explore sample story"}).click();
- await expect(page.getByRole("heading",{name:"This Ends Tonight"})).toBeVisible();
+ await expect(page.getByRole("heading",{name:"Midnight Train"})).toBeVisible();
  for(const name of ["Finish Manga (PDF)","Bring to life","Change this page"])
   await expect(page.getByRole("button",{name,exact:true})).toHaveCount(0);
  await expect(page.getByRole("dialog")).toHaveCount(0);
  await page.getByRole("button",{name:"Close sample"}).click();
  expect(calls.filter(path=>path.startsWith("/api/generations/"))).toEqual([]);
  expect(calls).not.toContain("/api/trial/claim");
- expect(calls).not.toContain("/api/showcase/sample-rooftop/clone");
+ expect(calls).not.toContain("/api/showcase/sample-midnight-train/clone");
 });
 test("one free manga survives refresh; video and further manga require BYOK",async({page})=>{
  await page.goto("/");

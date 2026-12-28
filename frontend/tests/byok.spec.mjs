@@ -4,15 +4,15 @@ test("sample preview is keyless and connection defaults to tab storage",async({p
  const videos=[];page.on("request",r=>{if(r.method()==="POST"&&r.url().endsWith("/api/generations/anime"))videos.push(r);});
  await page.goto("/");
  await page.getByRole("button",{name:"Explore sample story"}).click();
- await expect(page.getByRole("heading",{name:"This Ends Tonight"})).toBeVisible();
+ await expect(page.getByRole("heading",{name:"Midnight Train"})).toBeVisible();
  await expect(page.getByRole("dialog")).toHaveCount(0);
- await expect(page.getByAltText("Sample manga page")).toBeVisible();
- await expect(page.getByLabel("Sample anime preview")).toHaveAttribute("controls", "");
- await expect(page.getByRole("heading",{name:"Cast",exact:true})).toBeVisible();
+ await expect(page.getByAltText(/^Midnight Train:/)).toBeVisible();
+ await expect(page.getByLabel("Midnight Train sample animation")).toHaveAttribute("controls", "");
+ await expect(page.getByRole("heading",{name:"Meet the cast",exact:true})).toBeVisible();
  for(const name of ["Finish Manga (PDF)","Bring to life","Change this page"])
   await expect(page.getByRole("button",{name,exact:true})).toHaveCount(0);
  await page.getByRole("button",{name:"Close sample"}).click();
- await expect(page.getByRole("heading",{name:"This Ends Tonight"})).toHaveCount(0);
+ await expect(page.getByLabel("Midnight Train sample animation")).toHaveCount(0);
  await page.getByRole("button",{name:"Connect key",exact:true}).click();
  await page.getByLabel("API key",{exact:true}).fill("mage_sk_browser_test");
  await page.getByRole("button",{name:"Verify & Connect"}).click();
