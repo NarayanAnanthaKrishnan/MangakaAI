@@ -150,3 +150,11 @@ class TrialVerificationAttempt(Base):
     owner: Mapped[str] = mapped_column(String(36), index=True)
     ip_hash: Mapped[str] = mapped_column(String(64), index=True)
     created_at: Mapped[str] = mapped_column(String(40), default=now, index=True)
+
+
+class CredentialRequestEvent(Base):
+    __tablename__ = "credential_request_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    owner: Mapped[str] = mapped_column(String(36), index=True)
+    ip_hash: Mapped[str] = mapped_column(String(64), index=True)
+    created_at: Mapped[str] = mapped_column(String(40), default=now, index=True)

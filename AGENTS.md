@@ -12,7 +12,7 @@ This file records current implementation contracts for future work. Read the rel
 | `frontend/tests/` | Isolated Playwright journeys |
 | `backend/main.py` | FastAPI entry point, owned routes, media and generation orchestration |
 | `backend/app/` | Configuration, database, catalog, model routing, and prompts |
-| `backend/migrations/` | Alembic revisions through `0008_trial_verification_attempts` |
+| `backend/migrations/` | Alembic revisions through `0009_byok_launch_safety` |
 | `backend/tests/` | Mock API and workflow regressions |
 | `vercel.json` | Same-origin web/API service routing |
 
@@ -91,7 +91,7 @@ Private Supabase Storage provides durable character copies and MP4 download copi
 
 ## Migrations and reference measurements
 
-`0001_initial` creates projects, assets, generations, lineage, billing, and reservations. `0002_story_cast` adds characters, durable asset keys, and Cast snapshots. `0003_verified_uploads` adds persistent upload verification. `0004_optional_portraits` permits description-only Cast. `0005_upload_sign_events` adds durable UTC upload-signing admission events and indexes. The configured production-style database was previously confirmed at revision `0004_optional_portraits`; apply migration head `0008_trial_verification_attempts` before deploying this API.
+`0001_initial` creates projects, assets, generations, lineage, billing, and reservations. `0002_story_cast` adds characters, durable asset keys, and Cast snapshots. `0003_verified_uploads` adds persistent upload verification. `0004_optional_portraits` permits description-only Cast. `0005_upload_sign_events` adds durable UTC upload-signing admission events and indexes. The configured production-style database was previously confirmed at revision `0004_optional_portraits`; apply migration head `0009_byok_launch_safety` before deploying this API.
 
 The Nano Banana 3 2K benchmark charged 76 Gems. A five-second Lemon 2 720p benchmark with audio charged 1,113 Gems; the eight-second Auto price remains unverified. Historical Melon Pro 720p/10s records charged 1,050 Gems without audio and 1,129 Gems with audio. These are observations, not price guarantees. Use exact billing from each Mage response. No paid generation is needed for routine regression tests.
 
@@ -105,3 +105,5 @@ Trial admission and reservations are durable and serialized. One manga image and
 Turnstile verification must occur outside the shared database admission lock. Record failed verification attempts durably before the network call; enforce five per session/IP and 120 globally per rolling minute. Recheck eligibility/IP limits under a short lock before recording a successful claim. Migration 0008 adds the verification-attempt table. A request must not self-assert successful verification. Local mocks may bypass the external check, but production may not. Test replay, failed attempts, concurrency, and network errors without live provider calls.
 
 Browser credential versions prevent delayed responses from clearing/replacing a newer key. Closing verification or disconnecting cancels its pending request. Showcase media stays read-only until copied into an owned project; new sample animation requires BYOK, while page refinement requires BYOK. Clone retries reuse one idempotency key. Keep setup commands and owner configuration in README rather than a separate BYOK document. Current head is 0008_trial_verification_attempts; apply against the direct/session-pooler migration URL, never the runtime transaction pooler. No deployment or paid verification is implied by code changes.
+
+Migration 0009_byok_launch_safety classifies missing historical funding and adds shared credential_request_events. Verification and balance share rolling limits of 30 per session/IP and 300 globally per minute, with no provider calls under the admission lock.

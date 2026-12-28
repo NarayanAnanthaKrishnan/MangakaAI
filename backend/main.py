@@ -243,6 +243,8 @@ def upload_funding(request, asset_id=None):
             if not db.get(trial.TrialClaim,request.state.owner):
                 raise HTTPException(403, "Verify your free trial before uploading.")
             funding_source.set("trial")
+        elif request_key.get():
+            funding_source.set("byok")
     require_key()
 
 
@@ -830,10 +832,12 @@ def clone_showcase(sample_id: str, data: CloneInput, request: Request):
 
 
 @app.post("/api/byok/verify")
-def verify_byok():
+def verify_byok(request: Request):
     if not REQUIRE_USER_API_KEY:
         raise HTTPException(404, "Not found.")
     require_key()
+    from app.credential_limits import admit
+    admit(request)
     if MOCK:
         return {"valid": True, "remaining_gems": 5000}
     try:
@@ -849,10 +853,10 @@ def verify_byok():
 
 
 @app.get("/api/balance")
-def demo_balance():
+def demo_balance(request: Request):
     if REQUIRE_USER_API_KEY:
         require_key()
-        return verify_byok()
+        return verify_byok(request)
     if not SHOW_GEM_BALANCE:
         raise HTTPException(404, "Not found.")
     if MOCK:

@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent, ReactNode } from "react";
-import { active, api, characterAvailable, submissionRejected, pendingSubmissionRejected, label, post, read, remove, save, uploadImage, uploadValidationError } from "../lib/studio";
+import { ApiError, active, api, characterAvailable, submissionRejected, pendingSubmissionRejected, label, post, read, remove, save, uploadImage, uploadValidationError } from "../lib/studio";
 import type { Action, Asset, Catalog, Character, Job, Kind, Mode, Model, ModelParams, Pending, Project } from "../lib/studio";
 
-import {BYOK,mageKey,needKey,refreshTrial,trialEligible,trialToken,trialState} from "../lib/mageKey";
+import {credentialVersion,BYOK,mageKey,needKey,refreshTrial,trialEligible,trialToken,trialState} from "../lib/mageKey";
 import {DialogAccessibility} from "../components/DialogAccessibility";
 import {TrialVerification} from "../components/TrialVerification";
 import {MageKeyManager} from "../components/MageKeyManager";
@@ -164,15 +164,24 @@ export default function Studio(){
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[merge]);
   useEffect(()=>{if(ready)save(draftKey,{...draft,mode,choices});},[draft,draftKey,ready,mode,choices]);
+  const [,setTrialRevision]=useState(0);
+  useEffect(()=>{const update=()=>setTrialRevision(value=>value+1);window.addEventListener("trial-updated",update);return()=>window.removeEventListener("trial-updated",update);},[]);
+  const blockedTracking=useRef<Record<string,number>>({});
+  const [trackingError,setTrackingError]=useState("");
+  useEffect(()=>{
+    const changed=()=>{blockedTracking.current={};setTrackingError("");pollRef.current={};};
+    window.addEventListener("mage-key-changed",changed);
+    return()=>window.removeEventListener("mage-key-changed",changed);
+  },[]);
   useEffect(()=>{
     if(!ready)return;
     const check=async()=>{
-      if(BYOK&&!mageKey()&&jobsRef.current.some(j=>active(j)&&j.funding_source!=="trial"))setNotice("Re-enter your Mage key to resume tracking this job.");
+      if(BYOK&&!mageKey()&&jobsRef.current.some(j=>active(j)&&!["trial","server"].includes(j.funding_source||"")))setNotice("Re-enter your Mage key to resume tracking this job.");
       if(polling.current)return;polling.current=true;
-      try{const pending=jobsRef.current.filter(j=>(active(j)||j.billing_pending)&&(!BYOK||!!mageKey()||j.funding_source==="trial"));await Promise.all(pending.map(async j=>{
+      try{const pending=jobsRef.current.filter(j=>(active(j)||j.billing_pending)&&(!BYOK||!!mageKey()||["trial","server"].includes(j.funding_source||""))&&blockedTracking.current[j.id]!==credentialVersion());await Promise.all(pending.map(async j=>{
         const elapsed=Date.now()-Date.parse(j.created_at),interval=j.type==="manga"?2000:Math.min(15000,5000+Math.floor(elapsed/30000)*2500);
         if(Date.now()-(pollRef.current[j.id]||0)<interval)return;pollRef.current[j.id]=Date.now();
-        try{const next=await api<Job>("/generations/"+j.id);merge([next]);if(next.status==="completed")window.dispatchEvent(new Event("mage-balance-refresh"));if(next.status==="completed"&&noticeStory.current===next.project_id){setNotice(next.type==="anime"?"Your anime is ready!":"Your manga is ready!");if(document.hidden)document.title="(Done!) Mangaka AI";}}catch{/* Preserve the job on transient read errors. */}
+        const version=credentialVersion();try{const next=await api<Job>("/generations/"+j.id);merge([next]);if(next.status==="completed")window.dispatchEvent(new Event("mage-balance-refresh"));if(next.status==="completed"&&noticeStory.current===next.project_id){setNotice(next.type==="anime"?"Your anime is ready!":"Your manga is ready!");if(document.hidden)document.title="(Done!) Mangaka AI";}}catch(e){if(e instanceof ApiError&&e.code==="mage_key_mismatch"&&version===credentialVersion()){blockedTracking.current[j.id]=version;setTrackingError("This creation needs the Mage key originally used. Your story is saved.");}}
       }));}finally{polling.current=false;}
     };
     const visible=()=>{if(!document.hidden){document.title="Mangaka AI";pollRef.current={};void check();}};
@@ -438,13 +447,15 @@ export default function Studio(){
       remove("mangaka-pending");merge([next]);chooseJob(next);setVideoEdit(null);
     }catch(e){if(submissionRejected(e))remove("mangaka-pending");setError(errorText(e));}finally{busyRef.current=false;setBusy(false);}
   };
+  const freeManga=BYOK&&trialEligible("manga")&&kind==="manga"&&action==="create"&&mode==="auto";
   const composerBlock=<form className="composer" onSubmit={submit}>
     {target&&<div className="target-bar"><span>{actionLabels[action]} {kind} · {label(target.model_id)}</span><button type="button" aria-label="Cancel editing" onClick={()=>{setTarget(null);setAction("create");setKind("manga");setDraft(old=>({...old,prompt:""}));}}>×</button></div>}
     <label className="sr-only" htmlFor="story-prompt">{action==="refine"?"What would you like to change?":action==="edit_prompt"?"Rewrite the story":"What story do you want to create?"}</label>
     <textarea ref={composer} id="story-prompt" value={draft.prompt} disabled={!ready} onChange={e=>setDraft(old=>({...old,prompt:e.target.value}))} placeholder={action==="refine"?"What would you like to change?":action==="edit_prompt"?"Rewrite the story":"A cat watching rain from a cozy window…"} maxLength={6000} rows={3}/>
     {draft.reference&&<div className="attachment"><img src={draft.reference.url} alt="Attached reference"/><span>Image reference</span><button type="button" aria-label="Remove reference" onClick={()=>setDraft(old=>({...old,reference:null,pendingAsset:undefined}))}>×</button></div>}
     {workspace&&kind==="manga"&&<div className="sidebar-format">{formatControl("manga")}</div>}
-    <div className="composer-footer"><div className="composer-tools"><button type="button" className="attachment-control" aria-label="Add reference" title="Add reference" disabled={uploading||busy||kind==="anime"||action==="edit_prompt"} onClick={()=>referenceInput.current?.click()}>+</button>{!workspace&&!project&&<button type="button" className="cast-add" disabled={!ready||locked||castLoading} onClick={()=>setCastEditor({})}>+ Character</button>}<div className="composer-mode" role="group" aria-label="Creation mode"><button type="button" aria-pressed={mode==="auto"} className={mode==="auto"?"mode active-mode":"mode"} onClick={()=>switchMode("auto")}>Auto</button><button type="button" aria-pressed={mode==="custom"} className={mode==="custom"?"mode active-mode":"mode"} onClick={()=>switchMode("custom")}>Choose models</button></div>{kind==="manga"&&!workspace&&formatControl("manga")}</div><div className="composer-action"><GemEstimateTooltip estimate={estimateText(kind,kind==="anime"&&action==="refine"&&mode==="custom")} context={mode==="auto"?(kind==="manga"?"Auto / Manga page":"Auto / Anime"):(chosen(kind)?.name||"Custom")}><button type="submit" className="primary composer-submit" aria-description={estimateText(kind,kind==="anime"&&action==="refine"&&mode==="custom")} disabled={!ready||locked||castLoading||!draft.prompt.trim()}>{uploading?"Uploading…":busy?"Saving…":actionLabels[action]} <span>→</span></button></GemEstimateTooltip></div></div>
+    <div className="composer-footer"><div className="composer-tools"><button type="button" className="attachment-control" aria-label="Add reference" title="Add reference" disabled={uploading||busy||kind==="anime"||action==="edit_prompt"} onClick={()=>referenceInput.current?.click()}>+</button>{!workspace&&!project&&<button type="button" className="cast-add" disabled={!ready||locked||castLoading} onClick={()=>setCastEditor({})}>+ Character</button>}<div className="composer-mode" role="group" aria-label="Creation mode"><button type="button" aria-pressed={mode==="auto"} className={mode==="auto"?"mode active-mode":"mode"} onClick={()=>switchMode("auto")}>Auto</button><button type="button" aria-pressed={mode==="custom"} className={mode==="custom"?"mode active-mode":"mode"} onClick={()=>switchMode("custom")}>Choose models</button></div>{kind==="manga"&&!workspace&&formatControl("manga")}</div><div className="composer-action"><GemEstimateTooltip estimate={estimateText(kind,kind==="anime"&&action==="refine"&&mode==="custom")} context={mode==="auto"?(kind==="manga"?"Auto / Manga page":"Auto / Anime"):(chosen(kind)?.name||"Custom")}><button type="submit" className="primary composer-submit" aria-description={estimateText(kind,kind==="anime"&&action==="refine"&&mode==="custom")} disabled={!ready||locked||castLoading||!draft.prompt.trim()}>{uploading?"Uploading…":busy?"Saving…":freeManga?"Create free manga":actionLabels[action]} <span>→</span></button></GemEstimateTooltip></div></div>
+    {freeManga&&<p className="muted">One free manga. Bring your Mage key to keep creating or animate.</p>}
   </form>;
   if(!ready)return <main className="studio-loading" role="status">Loading your studio…</main>;
   return <div className="shell">
@@ -453,6 +464,7 @@ export default function Studio(){
     <input className="sr-only" ref={referenceInput} type="file" accept="image/jpeg,image/png" onChange={e=>fileChange(e,false)}/><input className="sr-only" ref={mangaInput} type="file" accept="image/jpeg,image/png,application/pdf,.pdf" onChange={e=>fileChange(e,true)}/>
     {notice&&<div className="toast" role="status">{notice}<button onClick={()=>setNotice("")} aria-label="Dismiss message">×</button></div>}
     <main className={workspace?"workspace":"welcome"}>
+      {trackingError&&<div className="error-banner" role="status">{trackingError}<button className="outline" onClick={()=>window.dispatchEvent(new Event("mage-key-required"))}>Reconnect original key</button></div>}
       {error&&<div className="error-banner" role="alert">{error}<button aria-label="Dismiss error" onClick={()=>setError("")}>×</button>{read<Pending|null>("mangaka-pending",null)&&<button onClick={()=>void recover()}>Recover submission</button>}</div>}
       {!workspace?<><section className="hero" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const file=e.dataTransfer.files[0];if(file)importFile(file);}}><div className="eyebrow"><span/> MANGA TO ANIME STUDIO <span/></div><h1>Your story,<br/><em>in motion.</em></h1><p>Turn an idea into manga, then bring it to life as anime.</p>{composerBlock}{project&&<div className="welcome-cast">{castStrip}</div>}<div className="chips">{styles.map(([value,name])=><button key={value} aria-pressed={draft.style===value} className={draft.style===value?"chip selected":"chip"} onClick={()=>setDraft(old=>({...old,style:old.style===value?"":value}))}>{name}</button>)}</div><div className="upload-or"><span/>or<span/></div><UploadLimitTooltip><button className="upload-link" disabled={!ready||uploading||busy} onClick={()=>{if(!needKey())mangaInput.current?.click();}}>↑ Upload your own manga</button></UploadLimitTooltip>{uploadError&&<p className="upload-inline-error" role="alert">{uploadError}</p>}<div className="sample-prompts">{examples.map((p,i)=><button key={p} onClick={()=>setDraft(old=>({...old,prompt:p}))}>{["Rainy evening","Forest adventure","Late-night ramen"][i]} ↗</button>)}</div></section>
       <Showcase/>

@@ -44,3 +44,29 @@ test("upload prompts for a key; remembering persists and sends the key only to A
  await page.getByRole("button",{name:"Disconnect / Forget key"}).click();
  expect(await page.evaluate(()=>localStorage.getItem("mangaka-mage-key"))).toBeNull();
 });
+
+
+test("wrong key pauses tracking until reconnection",async({page})=>{
+ await page.goto("/");
+ await page.getByRole("button",{name:"Connect key",exact:true}).click();
+ await page.getByLabel("API key",{exact:true}).fill("mage_sk_first_key");
+ await page.getByRole("button",{name:"Verify & Connect"}).click();
+ let polls=0;
+ const pattern="**/api/generations/*";
+ await page.route(pattern,async route=>{
+  if(route.request().method()!=="GET"||route.request().url().endsWith("/active"))return route.continue();
+  polls++;
+  await route.fulfill({status:409,json:{detail:{code:"mage_key_mismatch",message:"Reconnect the original Mage key."}}});
+ });
+ await page.getByLabel("What story do you want to create?").fill("A train in the mist");
+ await page.locator("form.composer").getByRole("button",{name:"Create manga"}).click();
+ await expect(page.getByText("This creation needs the Mage key originally used. Your story is saved.")).toBeVisible();
+ const stopped=polls;
+ await page.waitForTimeout(3500);
+ expect(polls).toBe(stopped);
+ await page.unroute(pattern);
+ await page.getByRole("button",{name:"Reconnect original key"}).click();
+ await page.getByLabel("API key",{exact:true}).fill("mage_sk_first_key");
+ await page.getByRole("button",{name:"Verify & Connect"}).click();
+ await expect(page.getByRole("button",{name:/^Bring to life/})).toBeEnabled({timeout:15000});
+});

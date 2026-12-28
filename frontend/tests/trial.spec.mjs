@@ -19,7 +19,7 @@ test("one free manga survives refresh; video and further manga require BYOK",asy
  await page.goto("/");
  await expect(page.locator(".trial-panel")).toHaveCount(0);
  await page.getByLabel("What story do you want to create?").fill("A cat watching rain");
- await page.locator("form.composer").getByRole("button",{name:"Create manga"}).click();
+ await page.locator("form.composer").getByRole("button",{name:"Create free manga"}).click();
  await expect(page.getByRole("button",{name:/Bring to life|Connect Mage key to animate/})).toBeEnabled({timeout:15000});
  await expect(page.getByRole("dialog",{name:"Connect Mage API Key"})).toHaveCount(0);
  await page.reload();
@@ -50,7 +50,7 @@ test("animation connection rejects invalid keys and cancels delayed verification
  page.on("request",r=>{if(r.method()==="POST"&&r.url().endsWith("/api/generations/anime"))videos.push(r);});
  await page.goto("/");
  await page.getByLabel("What story do you want to create?").fill("A fox crossing a bridge");
- await page.locator("form.composer").getByRole("button",{name:"Create manga"}).click();
+ await page.locator("form.composer").getByRole("button",{name:"Create free manga"}).click();
  const animate=page.getByRole("button",{name:/^Bring to life/});
  await expect(animate).toBeEnabled({timeout:15000});
  await animate.click();

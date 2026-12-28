@@ -306,8 +306,9 @@ def reset_admission_state():
         db.execute(update(Generation).where(Generation.status.in_(["queued", "in_progress"])).values(status="cancelled"))
         db.execute(update(Generation).values(created_at=old, updated_at=old))
         db.execute(delete(UploadSignEvent))
-        from app.db import TrialVerificationAttempt
+        from app.db import TrialVerificationAttempt, CredentialRequestEvent
         db.execute(delete(TrialVerificationAttempt))
+        db.execute(delete(CredentialRequestEvent))
 
 
 def use_live_fake_mage(monkeypatch):
@@ -1645,3 +1646,48 @@ def test_visitor_key_funds_video_after_free_manga(client,sponsored,monkeypatch):
     assert response.status_code==202,response.text
     assert response.json()['funding_source']=='byok'
     assert response.json()['model_id']=='lemon-2'
+
+
+def test_credential_checks_share_durable_limit(client, byok):
+    from app.db import CredentialRequestEvent
+    headers = {"X-Mage-Api-Key": "mage_sk_limit_test"}
+    for _ in range(30):
+        assert client.post("/api/byok/verify", headers=headers).status_code == 200
+    response = client.get("/api/balance", headers=headers)
+    assert response.status_code == 429 and response.headers["retry-after"] == "60"
+    with Session.begin() as db:
+        db.execute(update(CredentialRequestEvent).values(created_at="2000-01-01T00:00:00+00:00"))
+    assert client.post("/api/byok/verify", headers=headers).status_code == 200
+
+
+def test_legacy_server_tracking_without_visitor_key(client, byok):
+    project = client.post("/api/projects", json={"title":"Legacy"}).json()
+    with Session.begin() as db:
+        row = Generation(project_id=project["id"], type="manga", origin="generated", action="create",
+                         selection_mode="auto", funding_source="server", status="in_progress",
+                         mage_request_id="old-request", idempotency_key=str(uuid4()))
+        db.add(row)
+        db.flush()
+        job_id = row.id
+    assert client.get("/api/generations/"+job_id).status_code == 200
+    headers = {"X-Mage-Api-Key":"mage_sk_new_visitor"}
+    job = client.post("/api/generations/manga", headers=headers, json={"project_id":project["id"],"user_prompt":"A train","idempotency_key":str(uuid4())}).json()
+    assert job["funding_source"] == "byok"
+    assert client.get("/api/generations/"+job["id"]).status_code == 401
+
+
+def test_credential_limit_serializes_concurrent_requests(client, byok):
+    from concurrent.futures import ThreadPoolExecutor
+    client.get("/api/health")
+    headers = {"X-Mage-Api-Key":"mage_sk_parallel_checks"}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        statuses = list(pool.map(lambda _: client.post("/api/byok/verify", headers=headers).status_code, range(35)))
+    assert statuses.count(200) == 30
+    assert statuses.count(429) == 5
+
+
+def test_credential_global_limit(client, byok):
+    from app.db import CredentialRequestEvent
+    with Session.begin() as db:
+        db.add_all([CredentialRequestEvent(owner=str(uuid4()),ip_hash=str(uuid4())) for _ in range(300)])
+    assert client.get("/api/balance",headers={"X-Mage-Api-Key":"mage_sk_global_checks"}).status_code == 429
