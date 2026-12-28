@@ -14,8 +14,6 @@ export function spendingSummary(model:string,params:ModelParams):string {
     return [model,params.duration?params.duration+" seconds":null,params.resolution,params.aspect_ratio,
         (params.generate_audio??params.audio)===undefined?null:(params.generate_audio??params.audio)?"Audio on":"Audio off"].filter(Boolean).join(" / ");
 }
-export function confirmSpend(action:string,model:string,params:ModelParams,estimate:string,visitor:boolean):boolean {
-    return window.confirm([action,spendingSummary(model,params),estimate,
-        visitor?"Uses Gems from your connected Mage account.":"Uses Gems from the server account.",
-        "Estimate only; actual Mage charges may differ. Continue?"].join("\n"));
+export function confirmSpend(_action:string,_model:string,_params:ModelParams,_estimate:string,_visitor:boolean):boolean {
+    return true;
 }
