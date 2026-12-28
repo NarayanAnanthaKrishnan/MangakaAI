@@ -45,3 +45,6 @@ test("PDF export downloads mixed images from an older story without paid request
  await page.getByRole("button",{name:"Close PDF export"}).click();await page.getByRole("button",{name:"Finish Manga (PDF)"}).click();await expect(page.getByRole("textbox",{name:"Manga title",exact:true})).toHaveValue("");
  await page.getByRole("textbox",{name:"Manga title",exact:true}).fill("Second Title");await expect(page.getByRole("img",{name:"Manga title page preview"})).toBeVisible();
 });
+
+// These journeys use isolated mock services; dedicated spending tests cover cancellation.
+test.beforeEach(async({page})=>{page.on("dialog",dialog=>dialog.accept());});

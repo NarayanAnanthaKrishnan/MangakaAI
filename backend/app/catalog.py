@@ -55,7 +55,7 @@ STRENGTHS = {
     "mango-v4": "Draw expressive panels and revise them with a reference image.",
     "melon-pro": "Bring a page to life with camera movement and native sound.",
     "minimax-h3": "Animate a still illustration into a short story beat.",
-    "minimax-h3-image": "Quickly sketch a new visual take on your story.",
+    "minimax-h3-image": "Quickly sketch a new visual take on your story. Text and dialogue may be unreliable; choose Nano Banana or Seedream for lettering.",
     "nano-banana-v3": "Keep recurring characters recognizable across manga panels.",
     "seedance-2.6": "Create cinematic motion from your manga page.",
     "seedance-2.6-flash": "Make a quicker animated take from your manga page.",

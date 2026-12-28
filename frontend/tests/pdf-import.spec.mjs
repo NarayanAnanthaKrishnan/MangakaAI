@@ -90,3 +90,6 @@ test("multi-page studio keeps desktop previews beside conversation and stacks on
  await page.setViewportSize({width:1366,height:768});await page.screenshot({path:test.info().outputPath("desktop-layout.png")});
  await page.setViewportSize({width:390,height:844});const sidebar=await page.locator(".conversation").boundingBox(),area=await page.locator(".studio-preview-area").boundingBox();expect(area.y).toBeLessThan(sidebar.y);const manga=await page.locator(".preview-manga").boundingBox(),anime=await page.locator(".preview-anime").boundingBox();expect(anime.y).toBeGreaterThan(manga.y+manga.height);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+// These journeys use isolated mock services; dedicated spending tests cover cancellation.
+test.beforeEach(async({page})=>{page.on("dialog",dialog=>dialog.accept());});

@@ -1,0 +1,35 @@
+import {test,expect} from "@playwright/test";
+import {readFileSync} from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
+test("estimates scale only comparable settings",()=>{
+ const module={exports:{}};const source=ts.transpileModule(readFileSync("src/lib/spending.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ vm.runInNewContext(source,{module,exports:module.exports});
+ const {spendingEstimate}=module.exports;
+ const model={defaults:{duration:"5",resolution:"720p"},supports_audio_toggle:true,audio_default:true,estimates:[{seconds:5,resolution:"720p",audio:true,gems:1113}]};
+ expect(spendingEstimate(model,{duration:"5",resolution:"720p",generate_audio:true},true)).toBe("Est. ~1,113 Gems");
+ expect(spendingEstimate(model,{duration:"14",resolution:"720p",generate_audio:true},true)).toBe("Est. ~3,116 Gems");
+ expect(spendingEstimate(model,{duration:"5",resolution:"480p"},true)).toBe("Estimate unavailable");
+ expect(spendingEstimate(model,{duration:"5",resolution:"720p",generate_audio:false},true)).toBe("Estimate unavailable");
+});
+test("cancel sends no generation; confirmed video keeps Wan settings",async({page})=>{
+ let starts=0;page.on("request",r=>{if(r.method()==="POST"&&r.url().endsWith("/api/generations/manga"))starts++;});
+ await page.goto("/");await page.getByLabel("What story do you want to create?").fill("A courier on a rooftop");
+ const create=page.locator("form.composer").getByRole("button",{name:/Create manga/});
+ await expect(create).toContainText(/Gems|Estimate unavailable/);
+ const cancelled=new Promise(resolve=>page.once("dialog",async d=>{expect(d.message()).toContain("Nano Banana");await d.dismiss();resolve();}));
+ await create.click();await cancelled;await expect(create).toBeEnabled();expect(starts).toBe(0);
+ page.once("dialog",d=>d.accept());await create.click();
+ const animate=page.getByRole("button",{name:/^Bring to life/});await expect(animate).toBeEnabled({timeout:20000});expect(starts).toBe(1);
+ page.once("dialog",d=>d.accept());await animate.click();
+ const edit=page.getByRole("button",{name:"Change the video",exact:true});await expect(edit).toBeVisible({timeout:20000});await edit.click();
+ const panel=page.getByRole("dialog",{name:"Change the video"});await panel.getByLabel("Video edit mode",{exact:true}).selectOption("custom");
+ await panel.getByLabel("Change video model",{exact:true}).selectOption("wan_3/wan-3.0");
+ await panel.getByLabel("Change video duration",{exact:true}).selectOption("5");
+ await panel.getByLabel("Change video resolution",{exact:true}).selectOption("720p");
+ const saved=page.waitForResponse(r=>r.request().method()==="POST"&&r.url().endsWith("/reanimate"));
+ const request=page.waitForRequest(r=>r.method()==="POST"&&r.url().endsWith("/reanimate"));
+ page.once("dialog",async d=>{expect(d.message()).toContain("Wan 3.0");expect(d.message()).toContain("5 seconds");await d.accept();});
+ await panel.getByRole("button",{name:/Create new cut/}).click();
+ const body=(await request).postDataJSON();expect(body.model_id).toBe("wan-3.0");expect(body.architecture).toBe("wan_3");expect(body.duration).toBe("5");expect(body.resolution).toBe("720p");expect((await (await saved).json()).model_id).toBe("wan-3.0");
+});

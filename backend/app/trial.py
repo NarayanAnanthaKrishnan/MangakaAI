@@ -27,9 +27,10 @@ def state(db, owner):
     base = select(func.coalesce(func.sum(contribution), 0)).where(Generation.funding_source == 'trial')
     global_commitment = db.scalar(base)
     own_commitment = db.scalar(base.join(Project).where(Project.owner == owner, Generation.type == "manga"))
-    ready = SPONSORED_TRIAL_ENABLED and (MOCK or all((os.getenv(name) for name in ('TURNSTILE_SECRET_KEY', 'TURNSTILE_SITE_KEY', 'TURNSTILE_HOSTNAME'))))
+    configured = bool(MOCK or all(os.getenv(name) for name in ('TURNSTILE_SECRET_KEY', 'TURNSTILE_SITE_KEY', 'TURNSTILE_HOSTNAME')))
+    ready = SPONSORED_TRIAL_ENABLED and configured
     paused = bool(db.scalar(select(Generation.id).where(Generation.funding_source == 'trial', Generation.gems_charged > Generation.trial_reserve).limit(1)))
-    result = {'enabled': SPONSORED_TRIAL_ENABLED, 'challenge_required': not MOCK and (not bool(db.get(TrialClaim, owner))), 'site_key': os.getenv('TURNSTILE_SITE_KEY', ''), 'available': {}, 'states': {}}
+    result = {'enabled': SPONSORED_TRIAL_ENABLED, 'configured': configured, 'challenge_required': not MOCK and (not bool(db.get(TrialClaim, owner))), 'site_key': os.getenv('TURNSTILE_SITE_KEY', ''), 'available': {}, 'states': {}}
     for kind in RESERVE:
         query = select(func.count(), func.coalesce(func.sum(case((or_(Generation.status.not_in(TERMINAL), Generation.trial_settled == 0), 1), else_=0)), 0), func.coalesce(func.sum(case((or_(Generation.status == 'completed', Generation.gems_charged > Generation.gems_refunded), 1), else_=0)), 0)).select_from(Generation).join(Project).where(Generation.funding_source == 'trial', Project.owner == owner, Generation.type == kind)
         count, running, used = db.execute(query).one()

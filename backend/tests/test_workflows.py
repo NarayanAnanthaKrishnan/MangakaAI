@@ -1691,3 +1691,15 @@ def test_credential_global_limit(client, byok):
     with Session.begin() as db:
         db.add_all([CredentialRequestEvent(owner=str(uuid4()),ip_hash=str(uuid4())) for _ in range(300)])
     assert client.get("/api/balance",headers={"X-Mage-Api-Key":"mage_sk_global_checks"}).status_code == 429
+
+
+def test_trial_configuration_is_reported(client, sponsored, monkeypatch):
+    monkeypatch.setattr(sponsored, "MOCK", False)
+    for name in ("TURNSTILE_SECRET_KEY", "TURNSTILE_SITE_KEY", "TURNSTILE_HOSTNAME"):
+        monkeypatch.delenv(name, raising=False)
+    response=client.get("/api/trial").json()
+    assert response["enabled"] and not response["configured"]
+    assert not response["available"]["manga"]
+    for name in ("TURNSTILE_SECRET_KEY", "TURNSTILE_SITE_KEY", "TURNSTILE_HOSTNAME"):
+        monkeypatch.setenv(name,"configuration-placeholder")
+    assert client.get("/api/trial").json()["configured"]

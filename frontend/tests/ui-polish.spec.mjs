@@ -74,11 +74,15 @@ test("key drawer remains usable on mobile in both themes",async({page})=>{
  await expect(dialog).toHaveCount(0);
  }
 });
-test("offer banner is absent in both themes and viewport sizes",async({page})=>{
+test("trial status is inline in both themes and viewport sizes",async({page})=>{
  for(const width of [360,1280])for(const colorScheme of ["light","dark"]){
   await page.setViewportSize({width,height:900});await page.emulateMedia({colorScheme});await page.goto("/");
   await expect(page.getByRole("heading",{name:"Your story, in motion."})).toBeVisible();
   await expect(page.locator(".trial-panel")).toHaveCount(0);
+  if(process.env.NEXT_PUBLIC_REQUIRE_USER_API_KEY==="true")await expect(page.locator("form.composer .trial-status")).toBeVisible();
   await expect(page.getByText("Your first story, on us")).toHaveCount(0);
  }
 });
+
+// These journeys use isolated mock services; dedicated spending tests cover cancellation.
+test.beforeEach(async({page})=>{page.on("dialog",dialog=>dialog.accept());});

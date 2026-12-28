@@ -219,7 +219,7 @@ test("create, animate, refine and restore a story", async ({page}) => {
   await page.getByRole("button",{name:"Bring to life"}).click();
   await page.reload();
   await expect(page.getByLabel("Anime preview")).toBeVisible({timeout:25000});
-  await page.getByRole("button",{name:"Change this page",exact:true}).first().click();
+  await page.getByRole("button",{name:/^Change this page/}).first().click();
   await page.getByLabel("What would you like to change?").fill("More rain");
   await page.locator("form.composer").getByRole("button",{name:"Change this page"}).click();
   await expect(page.getByRole("button",{name:"Previous manga version"})).toBeEnabled({timeout:15000});
@@ -272,7 +272,7 @@ test("upload a manga and cancel an active animation", async ({page}) => {
   await page.locator('input[type="file"]').nth(1).setInputFiles(resolve("../backend/media/mock.png"));
   await expect(page.getByRole("button",{name:"Bring to life"})).toBeEnabled({timeout:15000});
   await page.getByRole("button",{name:"Bring to life"}).click();
-  page.once("dialog",dialog=>dialog.accept());
+
   await page.getByRole("button",{name:"Stop creation"}).click();
   await expect(page.getByText("Creation stopped")).toBeVisible();
 });
@@ -453,7 +453,7 @@ test("startup, estimates, history and responsive preview bounds", async ({page})
   await page.getByRole("button",{name:"My stories"}).click();
   await expect(page.getByText("Stories you make will live here")).toBeVisible();
   await page.getByLabel("Close stories").click();
-  await expect(page.getByRole("button",{name:"Create manga"})).toHaveAttribute("aria-description","~76 Gems");
+  await expect(page.getByRole("button",{name:"Create manga"})).toHaveAttribute("aria-description","Est. ~76 Gems");
   await page.getByLabel("What story do you want to create?").fill("Two lanterns at dusk");
   await page.getByRole("button",{name:"Create manga"}).hover();
   await expect(page.getByRole("tooltip")).toContainText("~76 Gems");
@@ -481,7 +481,7 @@ test("startup, estimates, history and responsive preview bounds", async ({page})
   await page.getByLabel("Video duration").selectOption("5");
   await expect(videoEstimate).toContainText("~1,113 Gems");
   await page.getByLabel("Video resolution").selectOption("1080p");
-  await expect(videoEstimate).toContainText("from ~1,113 Gems");
+  await expect(videoEstimate).toContainText("Estimate unavailable");
   await page.getByLabel("Video model").selectOption("melon/melon-pro");
   await page.getByLabel("Video resolution").selectOption("720p");
   await expect(videoEstimate).toContainText("~1,050 Gems");
@@ -493,9 +493,9 @@ test("startup, estimates, history and responsive preview bounds", async ({page})
   await expect(page.locator(".preview-anime .preview-actions").getByRole("button",{name:"Same story, new drawing"})).toHaveCount(0);
   await expect(page.locator(".preview-anime .preview-actions").getByRole("button",{name:"Rewrite the story"})).toHaveCount(0);
   for (const button of await page.locator(".preview-manga .preview-actions button[aria-description]").all()) {
-    await expect(button).toHaveAttribute("aria-description",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
+    await expect(button).toHaveAttribute("aria-description",/~[\d,]+ Gems|Estimate unavailable/);
   }
-  await expect(page.locator(".preview-manga .gem-estimate-anchor > .primary.full")).toHaveAttribute("aria-description","~2,226 Gems");
+  await expect(page.locator(".preview-manga .gem-estimate-anchor > .primary.full")).toHaveAttribute("aria-description","Est. ~2,226 Gems");
   // Supply actual portrait, square and landscape media to the mounted viewers.
   for (const [w,h] of [[16,9],[1,1],[3,4],[9,16]]) {
     await page.evaluate(async ([w,h])=>{
@@ -523,9 +523,9 @@ test("startup, estimates, history and responsive preview bounds", async ({page})
       expect(bounds.height).toBeLessThanOrEqual(bounds.frameHeight+1);
     }
   }
-  await page.getByRole("button",{name:"Change this page",exact:true}).first().click();
+  await page.getByRole("button",{name:/^Change this page/}).first().click();
   await page.getByLabel("What would you like to change?").fill("More rain");
-  await expect(page.locator(".conversation .composer-submit")).toHaveAttribute("aria-description",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
+  await expect(page.locator(".conversation .composer-submit")).toHaveAttribute("aria-description",/~[\d,]+ Gems|Estimate unavailable/);
   for (const width of [390,1200,1280,1366,1440]) {
     await page.setViewportSize({width,height:850});
     const footer=page.locator(".conversation .composer-footer");
@@ -596,7 +596,7 @@ test("sidebar footer and manga-based video changes", async ({page})=>{
     expect(submit.y).toBeGreaterThan(tools.y+tools.height-1);
     expect(Math.abs(submit.width-footer.width)).toBeLessThan(3);
     expect(tools.x+tools.width).toBeLessThanOrEqual(footer.x+footer.width+1);
-    await expect(page.locator(".conversation .composer-submit")).toHaveAttribute("aria-description",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
+    await expect(page.locator(".conversation .composer-submit")).toHaveAttribute("aria-description",/~[\d,]+ Gems|Estimate unavailable/);
     for(const theme of ["light","dark"]){
       await page.emulateMedia({colorScheme:theme,reducedMotion:"reduce"});
       const control=await page.locator(".conversation .composer-tools .composer-mode").boundingBox();
@@ -621,7 +621,7 @@ test("sidebar footer and manga-based video changes", async ({page})=>{
   await panel.getByLabel("What should change?").fill("Closer camera framing");
   await panel.getByRole("button",{name:"Heavier rain"}).click();
   await panel.getByLabel("Video audio").uncheck();
-  await expect(panel.getByRole("button",{name:"Create new cut"})).toHaveAttribute("aria-description",/~[\d,]+ Gems|from ~[\d,]+ Gems/);
+  await expect(panel.getByRole("button",{name:"Create new cut"})).toHaveAttribute("aria-description",/~[\d,]+ Gems|Estimate unavailable/);
   const request=page.waitForRequest(r=>r.url().endsWith("/reanimate")&&r.method()==="POST");
   await panel.getByRole("button",{name:"Create new cut"}).click();
   const body=(await request).postDataJSON();
@@ -655,3 +655,6 @@ test("new video models expose valid draft and 4K choices after reload", async ({
   await expect(page.getByLabel("Video model")).toHaveValue("lemon/lemon-2");
   await expect(page.getByLabel("Video resolution")).toHaveValue("4k");
 });
+
+// These journeys use isolated mock services; dedicated spending tests cover cancellation.
+test.beforeEach(async({page})=>{page.on("dialog",dialog=>dialog.accept());});

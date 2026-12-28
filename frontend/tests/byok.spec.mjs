@@ -20,7 +20,7 @@ test("sample preview is keyless and connection defaults to tab storage",async({p
  expect(videos).toHaveLength(0);
  expect(await page.evaluate(()=>sessionStorage.getItem("mangaka-mage-key"))).toBe("mage_sk_browser_test");
  expect(await page.evaluate(()=>localStorage.getItem("mangaka-mage-key"))).toBeNull();
- await page.getByRole("button",{name:/Gems|Mage connected/}).click();
+ await page.getByRole("navigation",{name:"Studio navigation"}).getByRole("button",{name:/Gems|Mage connected/}).click();
  await page.getByRole("button",{name:"Disconnect / Forget key"}).click();
  expect(await page.evaluate(()=>sessionStorage.getItem("mangaka-mage-key"))).toBeNull();
 });
@@ -34,13 +34,13 @@ test("upload prompts for a key; remembering persists and sends the key only to A
  const verified=page.waitForRequest(r=>r.url().endsWith("/api/byok/verify"));
  await page.getByRole("button",{name:"Verify & Connect"}).click();
  expect((await verified).headers()["x-mage-api-key"]).toBe("mage_sk_remember_test");
- await expect(page.getByRole("button",{name:/Gems|Mage connected/})).toBeVisible();
+ await expect(page.getByRole("navigation",{name:"Studio navigation"}).getByRole("button",{name:/Gems|Mage connected/})).toBeVisible();
  expect(await page.evaluate(()=>localStorage.getItem("mangaka-mage-key"))).toBe("mage_sk_remember_test");
  expect(await page.evaluate(()=>sessionStorage.getItem("mangaka-mage-key"))).toBeNull();
  const models=page.waitForRequest(r=>r.url().endsWith("/api/models"));
  await page.reload();
  expect((await models).headers()["x-mage-api-key"]).toBe("mage_sk_remember_test");
- await page.getByRole("button",{name:/Gems|Mage connected/}).click();
+ await page.getByRole("navigation",{name:"Studio navigation"}).getByRole("button",{name:/Gems|Mage connected/}).click();
  await page.getByRole("button",{name:"Disconnect / Forget key"}).click();
  expect(await page.evaluate(()=>localStorage.getItem("mangaka-mage-key"))).toBeNull();
 });
@@ -70,3 +70,6 @@ test("wrong key pauses tracking until reconnection",async({page})=>{
  await page.getByRole("button",{name:"Verify & Connect"}).click();
  await expect(page.getByRole("button",{name:/^Bring to life/})).toBeEnabled({timeout:15000});
 });
+
+// These journeys use isolated mock services; dedicated spending tests cover cancellation.
+test.beforeEach(async({page})=>{page.on("dialog",dialog=>dialog.accept());});

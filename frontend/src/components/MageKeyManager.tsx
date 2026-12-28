@@ -1,14 +1,28 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { BYOK, mageKey, connectKey, forgetKey, keyHeaders, credentialVersion } from "../lib/mageKey";
-export function MageKeyManager({projectId}:{projectId:string|null}) {
+import { BYOK, mageKey, connectKey, forgetKey, keyHeaders, credentialVersion, trialEligible, trialMessage } from "../lib/mageKey";
+export function MageKeyManager({projectId,onUseFree}:{projectId:string|null;onUseFree:()=>void}) {
+    const [,refreshTrialView]=useState(0);
+    useEffect(()=>{const update=()=>refreshTrialView(n=>n+1);window.addEventListener("trial-updated",update);return()=>window.removeEventListener("trial-updated",update);},[]);
     const continuation=useRef<(()=>void)|null>(null);
     const [animation,setAnimation]=useState(false);
     const [open, setOpen] = useState(false), [connected, setConnected] = useState(false), [value, setValue] = useState(""), [remember, setRemember] = useState(false), [balance, setBalance] = useState<number | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false);
-    useEffect(() => { let last = 0; const refresh = () => { if (!BYOK || !mageKey() || Date.now() - last < 5000)
-        return; last = Date.now(); const requestedKey = mageKey(); void fetch("/api/balance", { redirect: "error", headers: keyHeaders(), credentials: "same-origin", cache: "no-store" }).then(r => r.ok ? r.json() : null).then(data => { if (data && mageKey() === requestedKey)
-        setBalance(data.remaining_gems); }).catch(() => { }); }; const visible = () => { if (!document.hidden)
-        refresh(); }; refresh(); window.addEventListener("mage-balance-refresh", refresh); document.addEventListener("visibilitychange", visible); return () => { window.removeEventListener("mage-balance-refresh", refresh); document.removeEventListener("visibilitychange", visible); }; }, [connected]);
+    const [balanceChecked,setBalanceChecked]=useState<number|null>(null);
+    useEffect(()=>{
+        let disposed=false,last=0,sequence=0,timer:ReturnType<typeof setTimeout>|undefined;
+        const refresh=()=>{
+            if(!BYOK||!mageKey())return;
+            clearTimeout(timer);
+            const delay=Math.max(0,5000-(Date.now()-last));
+            if(delay){timer=setTimeout(refresh,delay);return;}
+            last=Date.now();const requestedKey=mageKey(),version=credentialVersion(),request=++sequence;
+            void fetch("/api/balance",{redirect:"error",headers:keyHeaders(),credentials:"same-origin",cache:"no-store"}).then(r=>r.ok?r.json():null).then(data=>{
+                if(!disposed&&request===sequence&&data&&version===credentialVersion()&&mageKey()===requestedKey){setBalance(data.remaining_gems);setBalanceChecked(Date.now());}
+            }).catch(()=>{});
+        };
+        const visible=()=>{if(!document.hidden)refresh();};refresh();window.addEventListener("mage-balance-refresh",refresh);document.addEventListener("visibilitychange",visible);
+        return()=>{disposed=true;clearTimeout(timer);window.removeEventListener("mage-balance-refresh",refresh);document.removeEventListener("visibilitychange",visible);};
+    },[connected]);
     const [visible, setVisible] = useState(false);
     const verification = useRef<AbortController | null>(null);
     const cancel = () => { verification.current?.abort(); continuation.current=null; setAnimation(false); setBusy(false); setValue(""); setOpen(false); };
@@ -38,7 +52,7 @@ export function MageKeyManager({projectId}:{projectId:string|null}) {
             if (!response.ok)
                 throw new Error(typeof data.detail === "string" ? data.detail : "Check your Mage API key.");
             connectKey(submitted, remember);
-            setBalance(data.remaining_gems);
+            setBalance(data.remaining_gems);setBalanceChecked(Date.now());
             setConnected(true);
             setValue("");
             setOpen(false);
@@ -56,10 +70,11 @@ export function MageKeyManager({projectId}:{projectId:string|null}) {
     }
     if (!BYOK)
         return null;
-    return <><button className="outline" onClick={() => {continuation.current=null; setAnimation(false); setError(""); setVisible(false); setOpen(true);}}>{connected ? balance === null ? "Mage connected" : "~" + balance.toLocaleString() + " Gems" : "Connect key"}</button>{open && <div className={"overlay"+(animation?" animation-key-overlay":"")} onClick={cancel}><section className={"drawer key-drawer"+(animation?" animation-key-drawer":"")} role="dialog" aria-modal="true" aria-label={animation?"Connect your Mage key to animate":"Connect Mage API Key"} onClick={e=>e.stopPropagation()}>
+    return <><button title={connected?"Mage account-wide balance; last checked "+(balanceChecked?new Date(balanceChecked).toLocaleTimeString():"not yet"):undefined} className="outline" onClick={() => {continuation.current=null; setAnimation(false); setError(""); setVisible(false); setOpen(true);}}>{connected ? balance === null ? "Mage connected" : "~" + balance.toLocaleString() + " Gems" : "Connect key"}</button>{connected&&<small className="account-balance-caption">Account-wide</small>}{open && <div className={"overlay"+(animation?" animation-key-overlay":"")} onClick={cancel}><section className={"drawer key-drawer"+(animation?" animation-key-drawer":"")} role="dialog" aria-modal="true" aria-label={animation?"Connect your Mage key to animate":"Connect Mage API Key"} onClick={e=>e.stopPropagation()}>
       <div className="drawer-head"><div><span className="eyebrow">YOUR CREATIVE DESK</span><h2>{animation?"Connect your Mage key to animate":"Connect Mage API Key"}</h2></div><button className="close" aria-label="Close key settings" onClick={cancel}>&#215;</button></div>
       <p className="muted">{animation?"Your manga is ready. Add your Mage API key to bring this page to life.":"Use your own Gems to keep creating, refining, and animating."}</p>
-      {connected && <div className="settings-note"><strong>Mage connected</strong><p>Your key is ready for new creations.</p><button className="outline" onClick={()=>{verification.current?.abort();setBusy(false);forgetKey();setValue("");setBalance(null);}}>Disconnect / Forget key</button></div>}
+      {!animation&&!connected&&<div className="settings-note"><p role="status">{trialMessage()}</p>{trialEligible("manga")&&<button type="button" className="outline" onClick={()=>{cancel();onUseFree();}}>Use my free manga instead</button>}</div>}
+      {connected && <div className="settings-note"><strong>Mage connected</strong><p>Your key is ready for new creations.</p><button className="outline" onClick={()=>{if(!window.confirm("Disconnect your Mage key from this browser? Saved stories remain available."))return;verification.current?.abort();setBusy(false);forgetKey();setValue("");setBalance(null);}}>Disconnect / Forget key</button></div>}
       <div className="settings-note"><strong>Get your API key</strong><p>In Mage, open API (Beta) / API Keys and create a dedicated key you can revoke anytime.</p><a href="https://www.mage.space/api?tab=api-keys" target="_blank" rel="noreferrer">Open Mage API keys</a><p>API access requires a Gem pack or membership. Free web-app Gems do not apply.</p></div>
       <form className="key-form" onSubmit={e=>{e.preventDefault();if(!busy&&value.trim())void verify();}}>
         <label htmlFor="mage-api-key">API key</label><div className="key-input"><input id="mage-api-key" ref={input} type={visible?"text":"password"} autoComplete="off" spellCheck={false} value={value} placeholder="mage_sk_..." aria-describedby="key-privacy" onChange={e=>setValue(e.target.value)}/><button type="button" className="text-button" aria-pressed={visible} onClick={()=>setVisible(!visible)}>{visible?"Hide":"Show"}</button></div>

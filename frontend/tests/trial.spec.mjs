@@ -27,7 +27,7 @@ test("one free manga survives refresh; video and further manga require BYOK",asy
  await expect(page.getByRole("dialog",{name:"Connect your Mage key to animate"})).toBeVisible();
  await page.getByRole("button",{name:"Close",exact:true}).click();
  await page.getByLabel("What story do you want to create?").fill("A second page");
- await page.locator("form.composer").getByRole("button",{name:"Create manga"}).click();
+ await page.locator("form.composer").getByRole("button",{name:"Connect key to create"}).click();
  await expect(page.getByRole("dialog",{name:"Connect Mage API Key"})).toBeVisible();
  await page.getByRole("button",{name:"Close",exact:true}).click();
  await page.getByRole("button",{name:/^Bring to life/}).click();
@@ -77,3 +77,71 @@ test("animation connection rejects invalid keys and cancels delayed verification
  expect(videos).toHaveLength(0);
  expect(await page.evaluate(()=>sessionStorage.getItem("mangaka-mage-key"))).toBeNull();
 });
+
+const trialResponse=(state={})=>({enabled:true,configured:true,challenge_required:false,site_key:"mock",available:{manga:true,anime:false},states:{manga:"available",anime:"requires_key"},...state});
+test("rooftop story and Shonen use the visible free path and preserve the dialog alternative",async({page})=>{
+ await page.route("**/api/trial",r=>r.fulfill({json:trialResponse()}));
+ await page.goto("/");
+ await expect(page.getByText("One free manga. No Mage key needed. Animation and further creation require your key.")).toBeVisible();
+ const prompt=page.getByLabel("What story do you want to create?");
+ await prompt.fill("Two rivals clash on a rain-soaked rooftop");
+ await page.getByRole("button",{name:"Shonen action",exact:true}).click();
+ await page.getByRole("button",{name:"Connect key",exact:true}).click();
+ await page.getByRole("button",{name:"Use my free manga instead"}).click();
+ await expect(prompt).toBeFocused();
+ await expect(prompt).toHaveValue("Two rivals clash on a rain-soaked rooftop");
+ await expect(page.getByRole("button",{name:"Shonen action",exact:true})).toHaveAttribute("aria-pressed","true");
+ const submitted=page.waitForRequest(r=>r.url().endsWith("/api/generations/manga")&&r.method()==="POST");
+ await page.getByRole("button",{name:"Create free manga"}).click();
+ const data=(await submitted).postDataJSON();expect(data.funding).toBe("trial");expect(data.style).toBe("shonen");
+ await expect(page.getByRole("dialog",{name:"Connect Mage API Key"})).toHaveCount(0);
+});
+test("unconfigured trials explain unavailability and retry without clearing the draft",async({page})=>{
+ let available=false;
+ await page.route("**/api/trial",r=>r.fulfill({json:available?trialResponse():trialResponse({configured:false,site_key:"",available:{manga:false,anime:false},states:{manga:"unavailable",anime:"requires_key"}})}));
+ await page.goto("/");await expect(page.getByText("Free manga is temporarily unavailable.")).toBeVisible();
+ await page.getByLabel("What story do you want to create?").fill("Keep my rooftop story");
+ available=true;await page.getByRole("button",{name:"Retry free manga availability"}).click();
+ await expect(page.getByRole("button",{name:"Create free manga"})).toBeEnabled();
+ await expect(page.getByLabel("What story do you want to create?")).toHaveValue("Keep my rooftop story");
+});
+test("failed eligibility checks offer retry without opening the key dialog",async({page})=>{
+ let failed=true;
+ await page.route("**/api/trial",r=>failed?r.fulfill({status:503,json:{detail:"Unavailable"}}):r.fulfill({json:trialResponse()}));
+ await page.goto("/");await expect(page.getByText("Couldn't check free manga availability.")).toBeVisible();
+ await page.getByLabel("What story do you want to create?").fill("A rooftop duel");
+ await expect(page.locator("form.composer button[type=submit]")).toBeDisabled();
+ await expect(page.getByRole("dialog")).toHaveCount(0);
+ failed=false;await page.getByRole("button",{name:"Retry free manga availability"}).click();
+ await expect(page.getByRole("button",{name:"Create free manga"})).toBeEnabled();
+});
+
+test("disabled, used and running allowances remain understandable on mobile",async({page})=>{
+ await page.setViewportSize({width:360,height:900});
+ for(const [response,message] of [
+  [trialResponse({enabled:false,available:{manga:false,anime:false}}),"This deployment requires a Mage key to create."],
+  [trialResponse({available:{manga:false,anime:false},states:{manga:"used"}}),"Your free manga has been used. Connect your Mage key to keep creating."],
+  [trialResponse({available:{manga:false,anime:false},states:{manga:"running"}}),"Your free manga is already processing. Open My stories to view it."]
+ ]){
+  await page.route("**/api/trial",r=>r.fulfill({json:response}));
+  await page.goto("/");await expect(page.locator("form.composer .trial-status")).toContainText(message);
+  await page.getByRole("navigation").getByRole("button",{name:"Connect key",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Use my free manga instead"})).toHaveCount(0);
+  await page.getByRole("button",{name:"Close key settings"}).click();
+  await page.unroute("**/api/trial");
+ }
+});
+
+test("lost eligibility refreshes the explanation without retrying generation",async({page})=>{
+ let rejected=false,starts=0;
+ await page.route("**/api/trial",r=>r.fulfill({json:rejected?trialResponse({available:{manga:false,anime:false},states:{manga:"unavailable"}}):trialResponse()}));
+ await page.route("**/api/generations/manga",r=>{starts++;rejected=true;return r.fulfill({status:401,json:{detail:"Free trial is temporarily unavailable."}});});
+ await page.goto("/");await page.getByLabel("What story do you want to create?").fill("A rooftop fight");
+ await page.getByRole("button",{name:"Create free manga"}).click();
+ await expect(page.getByRole("dialog",{name:"Connect Mage API Key"})).toContainText("Free manga is temporarily unavailable.");
+ await expect(page.getByRole("button",{name:"Use my free manga instead"})).toHaveCount(0);
+ expect(starts).toBe(1);
+});
+
+// These journeys use isolated mock services; dedicated spending tests cover cancellation.
+test.beforeEach(async({page})=>{page.on("dialog",dialog=>dialog.accept());});
